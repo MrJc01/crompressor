@@ -299,25 +299,47 @@ type ApproxMatch struct {
 	AvgByteDiff float64 // L1Distance / len(chunk), in [0, 255]
 }
 
+// ApproxEffort controls the speed-vs-compression trade-off in ApproxSearcher.
+type ApproxEffort string
+
+const (
+	// ApproxEffortFast prioritizes encoding speed (nprobe=1, early MultiIndex stop).
+	ApproxEffortFast ApproxEffort = "fast"
+	// ApproxEffortBalanced balances speed and recall (nprobe=3, exact L1 early-exit + ByteSum lower bound).
+	ApproxEffortBalanced ApproxEffort = "balanced"
+	// ApproxEffortThorough maximizes recall/compression quality (nprobe=8, full IVF scan without MultiIndex early stop).
+	ApproxEffortThorough ApproxEffort = "thorough"
+)
+
 // ApproxSearcher combines Multi-Index SimHash (O(1) for very close neighbors)
-// with an IVF coarse-to-fine index (O(sqrt(K)) for general numeric/media blocks).
+// with an IVF coarse-to-fine index (O(sqrt(K)) for general numeric/media blocks),
+// accelerated by exact ByteSum lower-bound pruning and bounded L1 early-exit.
 // Safe for concurrent reads after construction.
 type ApproxSearcher struct {
-	cb     *codebook.Reader
-	mi     *MultiIndex
-	ivf    *IVFIndex
-	nprobe int
+	cb         *codebook.Reader
+	mi         *MultiIndex
+	ivf        *IVFIndex
+	byteSums   []uint64
+	nprobe     int
+	earlyRatio float64 // MultiIndex early-exit threshold as fraction of maxAvgByteDiff (0 = disabled)
 }
 
-// NewApproxSearcher builds the Multi-Index SimHash + IVF index over cb.
+// NewApproxSearcher builds the Multi-Index SimHash + IVF index over cb with balanced effort.
 func NewApproxSearcher(cb *codebook.Reader) *ApproxSearcher {
+	return NewApproxSearcherWithEffort(cb, ApproxEffortBalanced)
+}
+
+// NewApproxSearcherWithEffort builds the index configured for fast, balanced, or thorough search.
+func NewApproxSearcherWithEffort(cb *codebook.Reader, effort ApproxEffort) *ApproxSearcher {
 	count := int(cb.CodewordCount())
 	mi := NewMultiIndex()
 	sketches := make([][sketchDim]float32, count)
+	byteSums := make([]uint64, count)
 	for id := 0; id < count; id++ {
 		pat := cb.LookupExact(uint64(id))
 		sk := Sketch64(pat)
 		sketches[id] = sk
+		byteSums[id] = delta.ByteSum(pat)
 		mi.Insert(SimHash64(sk), uint64(id))
 	}
 	nlist := int(math.Sqrt(float64(count)))
@@ -328,11 +350,25 @@ func NewApproxSearcher(cb *codebook.Reader) *ApproxSearcher {
 		nlist = count
 	}
 	ivf := BuildIVF(sketches, nlist, 6)
+
+	nprobe := 3
+	earlyRatio := 0.35
+	switch effort {
+	case ApproxEffortFast:
+		nprobe = 1
+		earlyRatio = 0.65
+	case ApproxEffortThorough:
+		nprobe = 8
+		earlyRatio = 0.0
+	}
+
 	return &ApproxSearcher{
-		cb:     cb,
-		mi:     mi,
-		ivf:    ivf,
-		nprobe: 4,
+		cb:         cb,
+		mi:         mi,
+		ivf:        ivf,
+		byteSums:   byteSums,
+		nprobe:     nprobe,
+		earlyRatio: earlyRatio,
 	}
 }
 
@@ -345,10 +381,15 @@ func (as *ApproxSearcher) FindNearestL1(chunk []byte, maxAvgByteDiff float64) (A
 
 	sk := Sketch64(chunk)
 	sh := SimHash64(sk)
+	qSum := delta.ByteSum(chunk)
+	qLen := len(chunk)
+	maxAllowedL1 := uint64(maxAvgByteDiff * float64(qLen))
 
 	var bestID uint64
 	var bestPat []byte
-	bestL1 := uint64(math.MaxUint64)
+	// Tight upper bound: never care about candidates worse than maxAllowedL1 + 1.
+	bestL1 := maxAllowedL1 + 1
+	found := false
 	checked := make(map[uint64]struct{}, 32)
 
 	eval := func(id uint64) {
@@ -356,29 +397,46 @@ func (as *ApproxSearcher) FindNearestL1(chunk []byte, maxAvgByteDiff float64) (A
 			return
 		}
 		checked[id] = struct{}{}
+
+		// Exact triangle-inequality lower bound: |sum(a) - sum(b)| <= L1(a, b).
+		// Only valid when candidate has same length as chunk (true for all full tiles).
 		pat := as.cb.LookupExact(id)
-		usable := pat
-		if len(usable) > len(chunk) {
-			usable = usable[:len(chunk)]
+		if len(pat) == qLen {
+			cSum := as.byteSums[id]
+			var diffSum uint64
+			if qSum >= cSum {
+				diffSum = qSum - cSum
+			} else {
+				diffSum = cSum - qSum
+			}
+			if diffSum >= bestL1 {
+				return
+			}
 		}
-		l1 := delta.L1Distance(chunk, usable)
+
+		usable := pat
+		if len(usable) > qLen {
+			usable = usable[:qLen]
+		}
+		l1 := delta.L1DistanceBounded(chunk, usable, bestL1)
 		if l1 < bestL1 {
 			bestL1 = l1
 			bestID = id
 			bestPat = usable
+			found = true
 		}
 	}
 
 	// Stage 1: O(1) Multi-Index SimHash lookup (Hamming <= 3)
 	for _, id := range as.mi.Query(sh, 3) {
 		eval(id)
-		if bestL1 == 0 {
+		if found && bestL1 == 0 {
 			return ApproxMatch{CodebookID: bestID, Pattern: bestPat, L1Distance: 0, AvgByteDiff: 0}, true
 		}
 	}
-	if bestL1 != math.MaxUint64 {
-		avg := float64(bestL1) / float64(len(chunk))
-		if avg <= maxAvgByteDiff*0.35 {
+	if found && as.earlyRatio > 0 {
+		avg := float64(bestL1) / float64(qLen)
+		if avg <= maxAvgByteDiff*as.earlyRatio {
 			return ApproxMatch{CodebookID: bestID, Pattern: bestPat, L1Distance: bestL1, AvgByteDiff: avg}, true
 		}
 	}
@@ -386,15 +444,15 @@ func (as *ApproxSearcher) FindNearestL1(chunk []byte, maxAvgByteDiff float64) (A
 	// Stage 2: O(sqrt(K)) IVF coarse-to-fine scan
 	for _, id := range as.ivf.QueryIDs(sk, as.nprobe) {
 		eval(id)
-		if bestL1 == 0 {
+		if found && bestL1 == 0 {
 			break
 		}
 	}
 
-	if bestL1 == math.MaxUint64 {
+	if !found {
 		return ApproxMatch{}, false
 	}
-	avg := float64(bestL1) / float64(len(chunk))
+	avg := float64(bestL1) / float64(qLen)
 	if avg > maxAvgByteDiff {
 		return ApproxMatch{}, false
 	}

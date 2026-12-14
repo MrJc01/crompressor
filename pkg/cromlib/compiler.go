@@ -39,6 +39,7 @@ type PackOptions struct {
 	ChunkSize      int     // Size of the chunks (default 128)
 	UseCDC         bool    // If true, uses FastCDC Content-Defined Chunking instead of FixedChunker
 	UseApprox      bool    // If true, uses Multi-Index SimHash + IVF approximate search with lossless arithmetic delta (SubArith)
+	ApproxEffort   string  // "fast", "balanced" (default), or "thorough"
 	MaxAvgByteDiff float64 // Maximum average per-byte L1 diff (0..255) for approximate arithmetic matching (default 24.0)
 	UseACAC        bool    // If true, overrides CDC and uses Advanced Content-Aware Chunking
 	ACACDelimiter byte   // Delimiter char for ACAC (e.g. '\n' or ',')
@@ -325,7 +326,7 @@ func Pack(inputPath, outputPath, codebookPath string, opts PackOptions) (m *Metr
 	for _, cb := range cbs {
 		searchers = append(searchers, search.NewLSHSearcher(cb))
 		if opts.UseApprox {
-			approxSearchers = append(approxSearchers, search.NewApproxSearcher(cb))
+			approxSearchers = append(approxSearchers, search.NewApproxSearcherWithEffort(cb, search.ApproxEffort(opts.ApproxEffort)))
 		}
 	}
 	maxAvgDiff := opts.MaxAvgByteDiff

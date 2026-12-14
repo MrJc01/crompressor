@@ -14,7 +14,7 @@ import (
 
 func packCmd() *cobra.Command {
 	var input, output, codebookPath string
-	var shapeStr, tileStr string
+	var shapeStr, tileStr, approxEffort string
 	var concurrency, chunkSize int
 	var useCDC, useApprox bool
 	var maxAvgDiff float64
@@ -135,6 +135,7 @@ func packCmd() *cobra.Command {
 			}
 			opts.UseCDC = useCDC
 			opts.UseApprox = useApprox
+			opts.ApproxEffort = approxEffort
 			opts.MaxAvgByteDiff = maxAvgDiff
 			opts.MultiPass = multiPass
 			opts.Mode = packMode
@@ -217,6 +218,7 @@ func packCmd() *cobra.Command {
 	cmd.Flags().IntVarP(&chunkSize, "chunk-size", "k", 0, "Base chunk size (0 = auto)")
 	cmd.Flags().BoolVar(&useCDC, "cdc", false, "Enable Content-Defined Chunking")
 	cmd.Flags().BoolVar(&useApprox, "approx", false, "Enable approximate search (Multi-Index SimHash + IVF) with lossless arithmetic delta (SubArith)")
+	cmd.Flags().StringVar(&approxEffort, "approx-effort", "balanced", "Speed vs quality for --approx: fast | balanced | thorough")
 	cmd.Flags().Float64Var(&maxAvgDiff, "max-diff", 24.0, "Max average per-byte L1 diff (0..255) for --approx arithmetic matching")
 	cmd.Flags().StringVar(&shapeStr, "shape", "", "N-dimensional input tensor shape (e.g. 1080x1920x3 or 30x360x640x3)")
 	cmd.Flags().StringVar(&tileStr, "tile", "", "N-dimensional tile shape matching --shape rank (e.g. 16x16x3 or 2x16x16x3)")

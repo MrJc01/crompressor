@@ -56,7 +56,7 @@ func PackBytes(input []byte, codebookData []byte, opts PackOptions) ([]byte, *Me
 	searcher := search.NewLSHSearcher(cb)
 	var approxSearcher *search.ApproxSearcher
 	if opts.UseApprox {
-		approxSearcher = search.NewApproxSearcher(cb)
+		approxSearcher = search.NewApproxSearcherWithEffort(cb, search.ApproxEffort(opts.ApproxEffort))
 	}
 	maxAvgDiff := opts.MaxAvgByteDiff
 	if maxAvgDiff <= 0 {
