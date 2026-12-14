@@ -23,6 +23,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
 	libquic "github.com/libp2p/go-libp2p/p2p/transport/quic"
+	"github.com/multiformats/go-multiaddr"
 
 	"github.com/MrJc01/crompressor/internal/codebook"
 )
@@ -45,6 +46,12 @@ type CromNode struct {
 // NewCromNode creates and starts a libp2p host bound to the given codebook.
 // The node identity (Ed25519 keypair) is persisted in dataDir/peer.key.
 func NewCromNode(codebookPath string, listenPort int, dataDir string, encKey string) (*CromNode, error) {
+	return NewCromNodeWithRelays(codebookPath, listenPort, dataDir, encKey, nil)
+}
+
+// NewCromNodeWithRelays creates a libp2p host with optional static Circuit Relay
+// addresses so peers behind symmetric/double NAT can connect and punch holes via DCUtR.
+func NewCromNodeWithRelays(codebookPath string, listenPort int, dataDir string, encKey string, relayAddrs []string) (*CromNode, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	// 1. Load codebook to get BuildHash
@@ -73,7 +80,7 @@ func NewCromNode(codebookPath string, listenPort int, dataDir string, encKey str
 	listenAddr := fmt.Sprintf("/ip4/0.0.0.0/tcp/%d", listenPort)
 	listenAddrQUIC := fmt.Sprintf("/ip4/0.0.0.0/udp/%d/quic-v1", listenPort)
 
-	h, err := libp2p.New(
+	opts := []libp2p.Option{
 		libp2p.Identity(privKey),
 		libp2p.ListenAddrStrings(listenAddr, listenAddrQUIC),
 		libp2p.Transport(tcp.NewTCPTransport),
@@ -81,7 +88,27 @@ func NewCromNode(codebookPath string, listenPort int, dataDir string, encKey str
 		libp2p.NATPortMap(),
 		libp2p.EnableNATService(),
 		libp2p.EnableHolePunching(),
-	)
+	}
+
+	if len(relayAddrs) > 0 {
+		relays := make([]peer.AddrInfo, 0, len(relayAddrs))
+		for _, raw := range relayAddrs {
+			ma, err := multiaddr.NewMultiaddr(raw)
+			if err != nil {
+				cancel()
+				return nil, fmt.Errorf("network: invalid relay multiaddr %q: %w", raw, err)
+			}
+			ai, err := peer.AddrInfoFromP2pAddr(ma)
+			if err != nil {
+				cancel()
+				return nil, fmt.Errorf("network: relay addr %q must end with /p2p/<id>: %w", raw, err)
+			}
+			relays = append(relays, *ai)
+		}
+		opts = append(opts, libp2p.EnableAutoRelayWithStaticRelays(relays))
+	}
+
+	h, err := libp2p.New(opts...)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("network: create host: %w", err)

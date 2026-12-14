@@ -36,7 +36,7 @@ func addSystemCommands(rootCmd *cobra.Command) {
 func daemonCmd() *cobra.Command {
 	var codebookPath, dataDir, encKey string
 	var listenPort int
-	var bootstrapAddrs []string
+	var bootstrapAddrs, relayAddrs []string
 	var allowHiveMind, privateDHT bool
 	cmd := &cobra.Command{Use: "daemon", Short: "Inicia o nó P2P do CROM para sincronização na rede soberana", Long: `Inicia um nó libp2p que participa da rede CROM definida pelo Codebook informado.
 O nó irá descobrir outros peers via mDNS (LAN) e DHT (WAN), e permitirá a sincronização
@@ -55,7 +55,7 @@ de arquivos .crom na pasta data-dir.`, RunE: func(cmd *cobra.Command, args []str
 		fmt.Printf("║  Port:      %-29d ║\n", listenPort)
 		fmt.Println("╚═══════════════════════════════════════════╝")
 		metrics.InitCromMetrics()
-		node, err := network.NewCromNode(codebookPath, listenPort, dataDir, encKey)
+		node, err := network.NewCromNodeWithRelays(codebookPath, listenPort, dataDir, encKey, relayAddrs)
 		if err != nil {
 			return err
 		}
@@ -134,6 +134,7 @@ de arquivos .crom na pasta data-dir.`, RunE: func(cmd *cobra.Command, args []str
 	cmd.Flags().StringVarP(&dataDir, "data-dir", "d", "", "Diretório de dados para os arquivos .crom (default: ./crom-data)")
 	cmd.Flags().IntVarP(&listenPort, "port", "p", 4001, "Porta TCP/QUIC do libp2p")
 	cmd.Flags().StringSliceVar(&bootstrapAddrs, "bootstrap", nil, "Endereços multiaddr para bootstrap DHT")
+	cmd.Flags().StringSliceVar(&relayAddrs, "relay", nil, "Endereços multiaddr de nós Circuit Relay (/p2p/<id>) para atravessar NAT duplo")
 	cmd.Flags().StringVarP(&encKey, "encrypt", "e", "", "Chave AES para ler os pacotes. Requerida se os .crom estiverem encriptados.")
 	cmd.Flags().BoolVar(&privateDHT, "private-dht", false, "Usa uma DHT própria da rede CROM, em vez da DHT pública")
 	cmd.Flags().BoolVar(&allowHiveMind, "allow-hive-mind", false, "Habilita Quarentena e Aceitação de Brains via P2P (Opt-in Hive Mind)")

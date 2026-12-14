@@ -16,7 +16,7 @@ import (
 
 func pullCmd() *cobra.Command {
 	var peerAddr, file, codebookPath, dataDir, encKey string
-	var bootstrapAddrs []string
+	var bootstrapAddrs, relayAddrs []string
 	var privateDHT bool
 	var listenPort, timeoutSec int
 
@@ -31,7 +31,7 @@ func pullCmd() *cobra.Command {
 				return fmt.Errorf("informe --peer ou --bootstrap")
 			}
 
-			node, err := network.NewCromNode(codebookPath, listenPort, dataDir, encKey)
+			node, err := network.NewCromNodeWithRelays(codebookPath, listenPort, dataDir, encKey, relayAddrs)
 			if err != nil {
 				return err
 			}
@@ -74,6 +74,7 @@ func pullCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&peerAddr, "peer", "", "Multiaddr do peer, terminando em /p2p/<id>")
 	cmd.Flags().StringSliceVar(&bootstrapAddrs, "bootstrap", nil, "Sem --peer: procura pela DHT a partir destes endereços")
+	cmd.Flags().StringSliceVar(&relayAddrs, "relay", nil, "Endereços multiaddr de nós Circuit Relay (/p2p/<id>) para atravessar NAT duplo")
 	cmd.Flags().BoolVar(&privateDHT, "private-dht", false, "Usa uma DHT própria da rede CROM, em vez da DHT pública")
 	cmd.Flags().StringVarP(&file, "file", "f", "", "Nome do arquivo .crom no peer")
 	cmd.Flags().StringVarP(&codebookPath, "codebook", "c", "", "Caminho do Codebook (.cromdb)")

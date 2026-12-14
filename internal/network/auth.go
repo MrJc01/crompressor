@@ -32,9 +32,25 @@ const (
 var errBrainMismatch = errors.New("Codebook diferente (Sovereignty violation)")
 
 // setupSovereigntyAuth configures the host to require proof of holding the same
-// brain before any file is served.
+// brain before any file is served, and clears peer auth state on disconnect.
 func (n *CromNode) setupSovereigntyAuth() {
 	n.Host.SetStreamHandler(AuthProtocol, n.authHandler)
+	n.Host.Network().Notify(&network.NotifyBundle{
+		DisconnectedF: func(net network.Network, conn network.Conn) {
+			pid := conn.RemotePeer()
+			if len(net.ConnsToPeer(pid)) == 0 {
+				n.authenticated.Delete(pid)
+			}
+		},
+	})
+}
+
+// ResetAuth clears all authenticated peer sessions (e.g. if the brain changes).
+func (n *CromNode) ResetAuth() {
+	n.authenticated.Range(func(key, _ any) bool {
+		n.authenticated.Delete(key)
+		return true
+	})
 }
 
 // authProof proves knowledge of the brain without revealing its hash. It is bound to
