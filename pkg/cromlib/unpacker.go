@@ -20,6 +20,7 @@ import (
 type UnpackOptions struct {
 	Fuzziness     float64 // 0.0 = lossless, > 0 = variational clone
 	EncryptionKey string  // Passphrase for AES-256-GCM. If empty, uses no encryption.
+	KDF           string  // Custom KDF spec (only required when the file was packed with custom --kdf parameters).
 	Strict        bool    // If true, aborts on decompression errors; if false, skips corrupted blocks.
 }
 
@@ -43,8 +44,20 @@ func Unpack(inputPath, outputPath, codebookPath string, opts UnpackOptions) (err
 	}
 	defer inFile.Close()
 
+	var preOpenedCB *codebook.Reader
+	var brainHashPtr *[32]byte
+	if codebookPath != "" {
+		preOpenedCB, err = codebook.Open(codebookPath)
+		if err != nil {
+			return fmt.Errorf("unpack: open codebook: %w", err)
+		}
+		defer preOpenedCB.Close()
+		bh := preOpenedCB.BuildHash()
+		brainHashPtr = &bh
+	}
+
 	reader := format.NewReader(inFile)
-	header, blockTable, entries, rStream, err := reader.ReadStream(opts.EncryptionKey)
+	header, blockTable, entries, rStream, err := reader.ReadStreamWithKDF(opts.EncryptionKey, opts.KDF, brainHashPtr)
 	if err != nil {
 		return fmt.Errorf("unpack: parse format: %w", err)
 	}
@@ -59,10 +72,31 @@ func Unpack(inputPath, outputPath, codebookPath string, opts UnpackOptions) (err
 	}
 	var cb *codebook.Reader
 	if needsBrain {
-		if cb, err = codebook.OpenForFile(header.MicroDictSize, header.MicroDictionaryData, header.IsEncrypted, header.Salt[:], codebookPath, opts.EncryptionKey); err != nil {
-			return err
+		if preOpenedCB != nil && header.MicroDictSize == 0 {
+			cb = preOpenedCB
+		} else {
+			if cb, err = codebook.OpenForFile(header.MicroDictSize, header.MicroDictionaryData, header.IsEncrypted, header.Salt[:], codebookPath, opts.EncryptionKey); err != nil {
+				return err
+			}
+			defer cb.Close()
 		}
-		defer cb.Close()
+	}
+
+	var derivedKey []byte
+	if header.IsEncrypted {
+		var secret []byte
+		if header.BrainEncrypted {
+			if brainHashPtr == nil {
+				return fmt.Errorf("unpack: file is brain-encrypted; provide --codebook to decrypt")
+			}
+			secret = crypto.CombineBrainSecret(*brainHashPtr, opts.EncryptionKey)
+		} else {
+			secret = []byte(opts.EncryptionKey)
+		}
+		derivedKey, err = crypto.DeriveKeyForMode(secret, header.Salt[:], header.KDFMode, opts.KDF)
+		if err != nil {
+			return fmt.Errorf("unpack: derive key: %w", err)
+		}
 	}
 
 	tmpPath := outputPath + ".tmp"
@@ -104,17 +138,19 @@ func Unpack(inputPath, outputPath, codebookPath string, opts UnpackOptions) (err
 	if header.IsPassthrough || header.ChunkCount == 0 {
 		// The rest of the file is just the raw data or encrypted raw data
 		if header.IsEncrypted {
-			derivedKey := crypto.DeriveKey([]byte(opts.EncryptionKey), header.Salt[:])
-			encData, _ := io.ReadAll(rStream)
-			dec, err := crypto.Decrypt(derivedKey, encData)
-			if err != nil {
+			var dest io.Writer = outFile
+			if opts.Fuzziness == 0.0 {
+				dest = io.MultiWriter(outFile, hasher)
+			}
+			if err := crypto.DecryptStream(derivedKey, rStream, dest); err != nil {
 				return fmt.Errorf("unpack: decrypt passthrough: %w", err)
 			}
-			if err := writeOut(dec); err != nil {
-				return err
-			}
 		} else {
-			if _, err := io.Copy(io.MultiWriter(outFile, hasher), rStream); err != nil {
+			var dest io.Writer = outFile
+			if opts.Fuzziness == 0.0 {
+				dest = io.MultiWriter(outFile, hasher)
+			}
+			if _, err := io.Copy(dest, rStream); err != nil {
 				return err
 			}
 		}
@@ -147,11 +183,6 @@ func Unpack(inputPath, outputPath, codebookPath string, opts UnpackOptions) (err
 	}
 
 	if header.Version >= format.Version2 {
-		var derivedKey []byte
-		if header.IsEncrypted {
-			derivedKey = crypto.DeriveKey([]byte(opts.EncryptionKey), header.Salt[:])
-		}
-
 		currentGlobalOffset := uint64(0)
 		entryIdx := 0
 		blockStarts := format.BlockStarts(entries)

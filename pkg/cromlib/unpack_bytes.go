@@ -49,14 +49,13 @@ func UnpackBytes(cromData []byte, codebookData []byte, opts UnpackOptions) ([]by
 	if header.IsPassthrough || header.ChunkCount == 0 {
 		if header.IsEncrypted {
 			derivedKey := crypto.DeriveKey([]byte(opts.EncryptionKey), header.Salt[:])
-			encData, _ := io.ReadAll(rStream)
-			dec, err := crypto.Decrypt(derivedKey, encData)
-			if err != nil {
+			if err := crypto.DecryptStream(derivedKey, rStream, &output); err != nil {
 				return nil, fmt.Errorf("unpackbytes: decrypt passthrough: %w", err)
 			}
-			output.Write(dec)
 		} else {
-			io.Copy(&output, rStream)
+			if _, err := io.Copy(&output, rStream); err != nil {
+				return nil, fmt.Errorf("unpackbytes: copy passthrough: %w", err)
+			}
 		}
 		return output.Bytes(), nil
 	}

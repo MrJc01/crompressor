@@ -63,7 +63,11 @@ func ForEachBlock(r io.Reader, header *format.Header, blockTable []uint32, entri
 	}
 	var derivedKey []byte
 	if header.IsEncrypted {
-		derivedKey = crypto.DeriveKey([]byte(encryptionKey), header.Salt[:])
+		var err error
+		derivedKey, err = crypto.DeriveKeyForMode([]byte(encryptionKey), header.Salt[:], header.KDFMode, "")
+		if err != nil {
+			return fmt.Errorf("sync: derive key: %w", err)
+		}
 	}
 	for i, blockSize := range blockTable {
 		first, end := format.BlockRange(starts, i, len(entries))

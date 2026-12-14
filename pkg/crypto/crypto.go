@@ -5,6 +5,8 @@
 package crypto
 
 import (
+	"io"
+
 	"github.com/MrJc01/crompressor/internal/crypto"
 )
 
@@ -28,6 +30,16 @@ func Decrypt(key []byte, ciphertext []byte) ([]byte, error) {
 	return crypto.Decrypt(key, ciphertext)
 }
 
+// EncryptStream encrypts data from r to w in fixed-size AES-256-GCM frames.
+func EncryptStream(key []byte, r io.Reader, w io.Writer) error {
+	return crypto.EncryptStream(key, r, w)
+}
+
+// DecryptStream decrypts a stream produced by EncryptStream (with legacy fallback).
+func DecryptStream(key []byte, r io.Reader, w io.Writer) error {
+	return crypto.DecryptStream(key, r, w)
+}
+
 // ConvergentEncrypt encrypts plaintext deterministically using content-derived key.
 func ConvergentEncrypt(globalSecret []byte, plaintext []byte) ([]byte, error) {
 	return crypto.ConvergentEncrypt(globalSecret, plaintext)
@@ -36,6 +48,11 @@ func ConvergentEncrypt(globalSecret []byte, plaintext []byte) ([]byte, error) {
 // ConvergentDecrypt decrypts convergent-encrypted payload.
 func ConvergentDecrypt(globalSecret []byte, payload []byte) ([]byte, error) {
 	return crypto.ConvergentDecrypt(globalSecret, payload)
+}
+
+// ConvergentDecryptWithHash decrypts a convergent-encrypted payload using the original plaintext SHA-256 hash.
+func ConvergentDecryptWithHash(globalSecret []byte, chunkHash [32]byte, payload []byte) ([]byte, error) {
+	return crypto.ConvergentDecryptWithHash(globalSecret, chunkHash, payload)
 }
 
 // VerifyDilithium verifies a Dilithium post-quantum signature.

@@ -56,7 +56,11 @@ func NewRandomReader(f io.ReaderAt, fileSize int64, header *format.Header, block
 		if encryptionKey == "" {
 			return nil, fmt.Errorf("vfs: file is encrypted but no key was provided")
 		}
-		rr.derivedKey = crypto.DeriveKey([]byte(encryptionKey), header.Salt[:])
+		var err error
+		rr.derivedKey, err = crypto.DeriveKeyForMode([]byte(encryptionKey), header.Salt[:], header.KDFMode, "")
+		if err != nil {
+			return nil, fmt.Errorf("vfs: derive key: %w", err)
+		}
 	}
 
 	// Calculate absolute offsets for each block in the file

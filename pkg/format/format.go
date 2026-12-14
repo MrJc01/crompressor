@@ -104,11 +104,13 @@ const (
 type Header struct {
 	Version               uint16
 	IsEncrypted           bool
+	KDFMode               uint8 // 0=none, 1=legacy PBKDF2-100k, 2=Argon2id standard, 3=high, 4=paranoid, 5=PBKDF2-600k, 6=custom
 	IsPassthrough         bool
 	IsConvergentEncrypted bool
 	IsLossy               bool  // Packed in edge mode: the output will not match OriginalHash
 	UsesBrainDict         bool  // Blocks were compressed with the brain as zstd dictionary
 	CompressedTable       bool  // Chunk table is [uint32 size][zstd frame, encrypted if the file is]
+	BrainEncrypted        bool  // Key is derived from the brain's BuildHash (+ optional passphrase)
 	TableBytes            int64 // Bytes the chunk table takes on disk (set when reading, not stored)
 	Salt                  [16]byte
 	OriginalHash          [HashSize]byte
@@ -238,12 +240,14 @@ func ParseHeader(data []byte) (*Header, error) {
 		if len(data) < minSize {
 			return nil, fmt.Errorf("format: header too small for v%d (%d < %d)", h.Version, len(data), minSize)
 		}
-		h.IsEncrypted = data[6] == 1
+		h.KDFMode = data[6]
+		h.IsEncrypted = data[6] != 0
 		if h.Version >= Version3 {
 			h.IsPassthrough = data[7]&1 != 0
 			h.IsLossy = data[7]&2 != 0
 			h.UsesBrainDict = data[7]&4 != 0
 			h.CompressedTable = data[7]&8 != 0
+			h.BrainEncrypted = data[7]&16 != 0
 		}
 		copy(h.Salt[:], data[8:24])
 		copy(h.OriginalHash[:], data[24:56])
@@ -316,7 +320,11 @@ func (h *Header) Serialize() []byte {
 	copy(buf[0:MagicSize], MagicString)
 	binary.LittleEndian.PutUint16(buf[4:6], h.Version)
 	if h.IsEncrypted {
-		buf[6] = 1
+		if h.KDFMode != 0 {
+			buf[6] = h.KDFMode
+		} else {
+			buf[6] = crypto.KDFLegacyPBKDF2
+		}
 	}
 	if h.IsPassthrough {
 		buf[7] |= 1
@@ -329,6 +337,9 @@ func (h *Header) Serialize() []byte {
 	}
 	if h.CompressedTable {
 		buf[7] |= 8
+	}
+	if h.BrainEncrypted {
+		buf[7] |= 16
 	}
 	copy(buf[8:24], h.Salt[:])
 	copy(buf[24:56], h.OriginalHash[:])

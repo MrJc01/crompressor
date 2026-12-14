@@ -23,6 +23,12 @@ func NewReader(r io.Reader) *Reader {
 // ReadMetadata parses the .crom file sequentially up to the Chunk Table.
 // It does NOT load the Delta Pool into memory, leaving the underlying reader at the start of the pool.
 func (cr *Reader) ReadMetadata(encryptionKey string) (*Header, []uint32, []ChunkEntry, error) {
+	return cr.ReadMetadataWithKDF(encryptionKey, "", nil)
+}
+
+// ReadMetadataWithKDF parses the .crom metadata using the header's KDFMode,
+// optional custom KDF spec, and optional brainHash (for --brain-encrypt files).
+func (cr *Reader) ReadMetadataWithKDF(encryptionKey string, kdfSpec string, brainHash *[32]byte) (*Header, []uint32, []ChunkEntry, error) {
 	// 1. Read Magic + Version (6 bytes)
 	metaBuf := make([]byte, 6)
 	if _, err := io.ReadFull(cr.r, metaBuf); err != nil {
@@ -82,10 +88,23 @@ func (cr *Reader) ReadMetadata(encryptionKey string) (*Header, []uint32, []Chunk
 
 	var derivedKey []byte
 	if header.IsEncrypted {
-		if encryptionKey == "" {
-			return nil, nil, nil, fmt.Errorf("format: file is encrypted but no key was provided")
+		var secret []byte
+		if header.BrainEncrypted {
+			if brainHash == nil {
+				return nil, nil, nil, fmt.Errorf("format: file is brain-encrypted; provide the codebook (.cromdb) to decrypt")
+			}
+			secret = crypto.CombineBrainSecret(*brainHash, encryptionKey)
+		} else {
+			if encryptionKey == "" {
+				return nil, nil, nil, fmt.Errorf("format: file is encrypted but no key was provided")
+			}
+			secret = []byte(encryptionKey)
 		}
-		derivedKey = crypto.DeriveKey([]byte(encryptionKey), header.Salt[:])
+		var err error
+		derivedKey, err = crypto.DeriveKeyForMode(secret, header.Salt[:], header.KDFMode, kdfSpec)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("format: derive key: %w", err)
+		}
 	}
 
 	// 2. Read Block Table (V2/V3 only)
@@ -147,7 +166,13 @@ func (cr *Reader) ReadMetadata(encryptionKey string) (*Header, []uint32, []Chunk
 
 // ReadStream returns the underlying reader positioned exactly at the start of the compressed delta pool.
 func (cr *Reader) ReadStream(encryptionKey string) (*Header, []uint32, []ChunkEntry, io.Reader, error) {
-	header, blockTable, entries, err := cr.ReadMetadata(encryptionKey)
+	return cr.ReadStreamWithKDF(encryptionKey, "", nil)
+}
+
+// ReadStreamWithKDF returns the underlying reader positioned at the delta pool,
+// supporting configurable KDF parameters and --brain-encrypt.
+func (cr *Reader) ReadStreamWithKDF(encryptionKey string, kdfSpec string, brainHash *[32]byte) (*Header, []uint32, []ChunkEntry, io.Reader, error) {
+	header, blockTable, entries, err := cr.ReadMetadataWithKDF(encryptionKey, kdfSpec, brainHash)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}

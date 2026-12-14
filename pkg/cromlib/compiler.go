@@ -32,6 +32,8 @@ type PackOptions struct {
 	CodebookPaths []string // [0]=L3, [1]=L2, [2]=L1 (up to 3 supported)
 	Concurrency   int
 	EncryptionKey string // Passphrase for AES-256-GCM. If empty, no encryption.
+	KDF           string // Key derivation spec: "", "standard", "high", "paranoid", "pbkdf2", "legacy", "argon2id:time=...,memory=...,threads=...", "pbkdf2:iter=..."
+	BrainEncrypt  bool   // Derive encryption key from the codebook's BuildHash (+ optional EncryptionKey) so literals cannot be read without the brain.
 	UseConvergentEncryption bool // If true, encrypts chunks individually via Hash-Derived Key
 	GlobalSecret  string // Secret for Convergent Encryption (avoids brute-forcing small chunks)
 	ChunkSize     int    // Size of the chunks (default 128)
@@ -220,14 +222,29 @@ func Pack(inputPath, outputPath, codebookPath string, opts PackOptions) (m *Metr
 	}
 
 	var derivedKey []byte
-	if opts.EncryptionKey != "" {
+	if opts.BrainEncrypt && len(cbs) == 0 {
+		return nil, fmt.Errorf("pack: --brain-encrypt requires a codebook (.cromdb)")
+	}
+	if opts.EncryptionKey != "" || opts.BrainEncrypt {
+		kdfCfg, err := crypto.ParseKDFSpec(opts.KDF)
+		if err != nil {
+			return nil, fmt.Errorf("pack: %w", err)
+		}
 		header.IsEncrypted = true
+		header.KDFMode = kdfCfg.Mode
+		header.BrainEncrypted = opts.BrainEncrypt
 		salt, err := crypto.GenerateSalt()
 		if err != nil {
 			return nil, fmt.Errorf("pack: generate salt: %w", err)
 		}
 		copy(header.Salt[:], salt)
-		derivedKey = crypto.DeriveKey([]byte(opts.EncryptionKey), salt)
+		var secret []byte
+		if opts.BrainEncrypt {
+			secret = crypto.CombineBrainSecret(cbs[0].BuildHash(), opts.EncryptionKey)
+		} else {
+			secret = []byte(opts.EncryptionKey)
+		}
+		derivedKey = crypto.DeriveKeyWithConfig(secret, salt, kdfCfg)
 	}
 
 	// 3. Write Metadata or Passthrough Dump
@@ -241,16 +258,15 @@ func Pack(inputPath, outputPath, codebookPath string, opts PackOptions) (m *Metr
 		hasher := sha256.New()
 		
 		if header.IsEncrypted {
-			// Read all chunks, encrypt, stream
-			// For simplicity and speed: if it's passthrough and encrypted we stream it
-			fullData, _ := io.ReadAll(io.TeeReader(inFile, hasher))
-			enc, err := crypto.Encrypt(derivedKey, fullData)
-			if err != nil { return nil, err }
 			pw := &progressWriter{w: outFile, onProgress: opts.OnProgress}
-			pw.Write(enc)
+			if err := crypto.EncryptStream(derivedKey, io.TeeReader(inFile, hasher), pw); err != nil {
+				return nil, fmt.Errorf("pack: encrypt passthrough stream: %w", err)
+			}
 		} else {
 			pw := &progressWriter{w: outFile, onProgress: opts.OnProgress}
-			io.Copy(io.MultiWriter(pw, hasher), inFile)
+			if _, err := io.Copy(io.MultiWriter(pw, hasher), inFile); err != nil {
+				return nil, fmt.Errorf("pack: copy passthrough: %w", err)
+			}
 		}
 		
 		// Update header hash
