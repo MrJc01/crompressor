@@ -172,6 +172,7 @@ func reconstructChunk(entry format.ChunkEntry, res []byte, cb *codebook.Reader, 
 	}
 
 	isPatch := (targetID & format.FlagIsPatch) != 0
+	isArith := (targetID & format.FlagIsArith) != 0
 	cleanID := targetID & 0x0FFFFFFFFFFFFFFF
 	_ = maxID // fuzziness not applied in WASM for determinism
 
@@ -187,6 +188,12 @@ func reconstructChunk(entry format.ChunkEntry, res []byte, cb *codebook.Reader, 
 
 	if isPatch {
 		return delta.ApplyPatch(usablePattern, res)
+	}
+	if isArith {
+		if uint32(len(res)) > entry.OriginalSize {
+			res = res[:entry.OriginalSize]
+		}
+		return delta.ApplyArith(usablePattern, res), nil
 	}
 
 	if uint32(len(res)) > entry.OriginalSize {

@@ -286,7 +286,8 @@ func Unpack(inputPath, outputPath, codebookPath string, opts UnpackOptions) (err
 					}
 
 					isPatch := (targetID & format.FlagIsPatch) != 0
-					// Mask out Tier bits and Patch flag (clear upper 4 bits)
+					isArith := (targetID & format.FlagIsArith) != 0
+					// Mask out Tier bits and delta flags (clear upper 4 bits)
 					cleanID := targetID & 0x0FFFFFFFFFFFFFFF
 					pattern, err := cb.Lookup(cleanID)
 					if err != nil {
@@ -304,6 +305,11 @@ func Unpack(inputPath, outputPath, codebookPath string, opts UnpackOptions) (err
 						if err != nil {
 							return fmt.Errorf("unpack: failed to apply patch on chunk %d (block %d): %w", entryIdx, i, err)
 						}
+					} else if isArith {
+						if uint32(len(res)) > entry.OriginalSize {
+							res = res[:entry.OriginalSize]
+						}
+						reconstructedChunk = delta.ApplyArith(usablePattern, res)
 					} else {
 						// Apply XOR
 						if uint32(len(res)) > entry.OriginalSize {
@@ -342,6 +348,7 @@ func Unpack(inputPath, outputPath, codebookPath string, opts UnpackOptions) (err
 				reconstructedChunk = fractal.GeneratePolynomial(seed, int(entry.OriginalSize))
 			} else {
 				isPatch := (targetID & format.FlagIsPatch) != 0
+				isArith := (targetID & format.FlagIsArith) != 0
 				cleanID := targetID & 0x0FFFFFFFFFFFFFFF
 				pattern, err := cb.Lookup(cleanID)
 				if err != nil { return err }
@@ -354,6 +361,11 @@ func Unpack(inputPath, outputPath, codebookPath string, opts UnpackOptions) (err
 					if err != nil {
 						return fmt.Errorf("unpack legacy: failed to apply patch: %w", err)
 					}
+				} else if isArith {
+					if uint32(len(res)) > entry.OriginalSize {
+						res = res[:entry.OriginalSize]
+					}
+					reconstructedChunk = delta.ApplyArith(usablePattern, res)
 				} else {
 					if uint32(len(res)) > entry.OriginalSize {
 						res = res[:entry.OriginalSize]

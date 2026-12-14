@@ -130,7 +130,7 @@ func infoCmd() *cobra.Command {
 						literalCount++
 						continue
 					}
-					id := e.CodebookID &^ format.FlagIsPatch // Internal flag, not part of the ID
+					id := e.CodebookID & 0x0FFFFFFFFFFFFFFF // Strip internal delta flags
 					freq[id]++
 				}
 

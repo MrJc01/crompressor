@@ -14,8 +14,10 @@ import (
 
 func packCmd() *cobra.Command {
 	var input, output, codebookPath string
+	var shapeStr, tileStr string
 	var concurrency, chunkSize int
-	var useCDC bool
+	var useCDC, useApprox bool
+	var maxAvgDiff float64
 	var encryptionKey, kdfSpec string
 	var brainEncrypt bool
 	var autoBrain bool
@@ -32,6 +34,38 @@ func packCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if input == "" || output == "" {
 				return fmt.Errorf("flags --input and --output are required")
+			}
+
+			ndSpec, err := parseNDSpec(shapeStr, tileStr)
+			if err != nil {
+				return err
+			}
+			packInput := input
+			if ndSpec != nil {
+				raw, err := os.ReadFile(input)
+				if err != nil {
+					return err
+				}
+				tiled, err := ndSpec.TileData(raw)
+				if err != nil {
+					return err
+				}
+				tmpF, err := os.CreateTemp("", "crom_nd_pack_*")
+				if err != nil {
+					return err
+				}
+				tmpPath := tmpF.Name()
+				_, wErr := tmpF.Write(tiled)
+				tmpF.Close()
+				if wErr != nil {
+					os.Remove(tmpPath)
+					return wErr
+				}
+				defer os.Remove(tmpPath)
+				packInput = tmpPath
+				if chunkSize == 0 {
+					chunkSize = ndSpec.TileBytes()
+				}
 			}
 
 			var det *autobrain.DetectionResult
@@ -82,7 +116,7 @@ func packCmd() *cobra.Command {
 			}
 			fmt.Println("╚═══════════════════════════════════════════╝")
 
-			info, err := os.Stat(input)
+			info, err := os.Stat(packInput)
 			if err != nil {
 				return err
 			}
@@ -100,6 +134,8 @@ func packCmd() *cobra.Command {
 				opts.ChunkSize = chunkSize
 			}
 			opts.UseCDC = useCDC
+			opts.UseApprox = useApprox
+			opts.MaxAvgByteDiff = maxAvgDiff
 			opts.MultiPass = multiPass
 			opts.Mode = packMode
 			opts.EmbedBrain = embedBrain
@@ -145,9 +181,9 @@ func packCmd() *cobra.Command {
 
 			var metrics *cromlib.Metrics
 			if useAutoTrain {
-				metrics, err = cromlib.AutoPack(input, output, opts)
+				metrics, err = cromlib.AutoPack(packInput, output, opts)
 			} else {
-				metrics, err = cromlib.Pack(input, output, codebookPath, opts)
+				metrics, err = cromlib.Pack(packInput, output, codebookPath, opts)
 			}
 			if err != nil {
 				return fmt.Errorf("pack error: %v", err)
@@ -180,6 +216,10 @@ func packCmd() *cobra.Command {
 	cmd.Flags().IntVar(&concurrency, "concurrency", 4, "Number of parallel goroutines")
 	cmd.Flags().IntVarP(&chunkSize, "chunk-size", "k", 0, "Base chunk size (0 = auto)")
 	cmd.Flags().BoolVar(&useCDC, "cdc", false, "Enable Content-Defined Chunking")
+	cmd.Flags().BoolVar(&useApprox, "approx", false, "Enable approximate search (Multi-Index SimHash + IVF) with lossless arithmetic delta (SubArith)")
+	cmd.Flags().Float64Var(&maxAvgDiff, "max-diff", 24.0, "Max average per-byte L1 diff (0..255) for --approx arithmetic matching")
+	cmd.Flags().StringVar(&shapeStr, "shape", "", "N-dimensional input tensor shape (e.g. 1080x1920x3 or 30x360x640x3)")
+	cmd.Flags().StringVar(&tileStr, "tile", "", "N-dimensional tile shape matching --shape rank (e.g. 16x16x3 or 2x16x16x3)")
 	cmd.Flags().BoolVar(&multiPass, "multi-pass", false, "Enable two-pass LSH Top-K compression")
 	cmd.Flags().BoolVar(&streamMode, "stream", false, "Stream mode — compress pipes/stdin without Seek")
 	cmd.Flags().StringVar(&encryptionKey, "encrypt", "", "Passphrase for AES-256-GCM encryption")

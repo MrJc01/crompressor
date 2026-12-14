@@ -10,6 +10,7 @@ import (
 
 func trainCmd() *cobra.Command {
 	var inputDir, outputPath, updatePath, basePath string
+	var shapeStr, tileStr string
 	var maxCodewords, concurrency, chunkSize int
 	var augmentTrain, useBPE, appendOnly, useCDC bool
 
@@ -20,6 +21,23 @@ func trainCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if inputDir == "" || outputPath == "" {
 				return fmt.Errorf("flags --input and --output are required")
+			}
+
+			ndSpec, err := parseNDSpec(shapeStr, tileStr)
+			if err != nil {
+				return err
+			}
+			trainInputDir := inputDir
+			if ndSpec != nil {
+				tmpDir, cleanup, err := tileDirectoryToTemp(inputDir, ndSpec)
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+				trainInputDir = tmpDir
+				if chunkSize == 0 {
+					chunkSize = ndSpec.TileBytes()
+				}
 			}
 
 			fmt.Println("╔═══════════════════════════════════════════╗")
@@ -45,12 +63,15 @@ func trainCmd() *cobra.Command {
 			if useCDC {
 				fmt.Printf("║  Chunking:  %-29s ║\n", "FastCDC (Content-Defined)")
 			}
+			if ndSpec != nil {
+				fmt.Printf("║  N-D Grid:  %-29s ║\n", fmt.Sprintf("%s / %s", shapeStr, tileStr))
+			}
 			fmt.Println("╚═══════════════════════════════════════════╝")
 
 			bar := progressbar.DefaultBytes(-1, "Extracting Patterns")
 
 			opts := trainer.DefaultTrainOptions()
-			opts.InputDir = inputDir
+			opts.InputDir = trainInputDir
 			opts.OutputPath = outputPath
 			if maxCodewords > 0 {
 				opts.MaxCodewords = maxCodewords
@@ -103,6 +124,8 @@ func trainCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&augmentTrain, "augment", false, "Apply stochastic bit-shift augmentation")
 	cmd.Flags().BoolVar(&useBPE, "use-bpe", false, "Use BPE tokenizer engine instead of raw frequency")
 	cmd.Flags().BoolVar(&useCDC, "cdc", false, "Use bounded FastCDC Content-Defined Chunking (matches pack --cdc on shifted/concatenated files)")
+	cmd.Flags().StringVar(&shapeStr, "shape", "", "N-dimensional tensor shape (e.g. 1080x1920x3 or 30x360x640x3)")
+	cmd.Flags().StringVar(&tileStr, "tile", "", "N-dimensional tile shape matching --shape rank (e.g. 16x16x3 or 2x16x16x3)")
 
 	return cmd
 }

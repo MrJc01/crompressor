@@ -255,7 +255,8 @@ func GrepWithOptions(target string, inputPath string, codebookPath string, opts 
 						return nil, fmt.Errorf("grep: chunk %d references codebook ID %d but no codebook was provided", i, e.CodebookID)
 					}
 					isPatch := (e.CodebookID & format.FlagIsPatch) != 0
-					cleanID := e.CodebookID &^ format.FlagIsPatch
+					isArith := (e.CodebookID & format.FlagIsArith) != 0
+					cleanID := e.CodebookID & 0x0FFFFFFFFFFFFFFF
 					pattern, err := cb.Lookup(cleanID)
 					if err != nil {
 						return nil, fmt.Errorf("grep: codebook lookup %d: %w", cleanID, err)
@@ -278,6 +279,11 @@ func GrepWithOptions(target string, inputPath string, codebookPath string, opts 
 							if err != nil {
 								return nil, fmt.Errorf("grep: apply patch chunk %d: %w", i, err)
 							}
+						} else if isArith {
+							if uint32(len(res)) > e.OriginalSize {
+								res = res[:e.OriginalSize]
+							}
+							chunk = delta.ApplyArith(usable, res)
 						} else {
 							if uint32(len(res)) > e.OriginalSize {
 								res = res[:e.OriginalSize]

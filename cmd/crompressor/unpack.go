@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/MrJc01/crompressor/pkg/cromlib"
 	"github.com/spf13/cobra"
@@ -9,6 +10,7 @@ import (
 
 func unpackCmd() *cobra.Command {
 	var input, output, codebookPath string
+	var shapeStr, tileStr string
 	var fuzziness float64
 	var encryptionKey, kdfSpec string
 	var strict bool
@@ -20,6 +22,11 @@ func unpackCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if input == "" || output == "" {
 				return fmt.Errorf("flags --input and --output are required")
+			}
+
+			ndSpec, err := parseNDSpec(shapeStr, tileStr)
+			if err != nil {
+				return err
 			}
 
 			fmt.Println("╔═══════════════════════════════════════════╗")
@@ -45,6 +52,31 @@ func unpackCmd() *cobra.Command {
 				opts.EncryptionKey = encryptionKey
 			}
 			opts.KDF = kdfSpec
+			if ndSpec != nil {
+				tmpF, err := os.CreateTemp("", "crom_nd_unpack_*")
+				if err != nil {
+					return err
+				}
+				tmpPath := tmpF.Name()
+				tmpF.Close()
+				defer os.Remove(tmpPath)
+
+				if err := cromlib.Unpack(input, tmpPath, codebookPath, opts); err != nil {
+					return fmt.Errorf("unpack error: %v", err)
+				}
+				tiled, err := os.ReadFile(tmpPath)
+				if err != nil {
+					return err
+				}
+				restored, err := ndSpec.UntileData(tiled)
+				if err != nil {
+					return fmt.Errorf("nd untile error: %v", err)
+				}
+				if err := os.WriteFile(output, restored, 0644); err != nil {
+					return err
+				}
+				return nil
+			}
 			if err := cromlib.Unpack(input, output, codebookPath, opts); err != nil {
 				return fmt.Errorf("unpack error: %v", err)
 			}
@@ -61,6 +93,8 @@ func unpackCmd() *cobra.Command {
 	cmd.Flags().StringVar(&encryptionKey, "encrypt", "", "Alias for --decrypt (kept for compatibility)")
 	_ = cmd.Flags().MarkHidden("encrypt")
 	cmd.Flags().BoolVar(&strict, "strict", true, "Abort on any corrupted block; --strict=false keeps a damaged output")
+	cmd.Flags().StringVar(&shapeStr, "shape", "", "N-dimensional output tensor shape (must match pack --shape)")
+	cmd.Flags().StringVar(&tileStr, "tile", "", "N-dimensional tile shape (must match pack --tile)")
 
 	return cmd
 }

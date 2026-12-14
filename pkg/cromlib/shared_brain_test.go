@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/MrJc01/crompressor/internal/delta"
+	"github.com/MrJc01/crompressor/internal/nd"
 	"github.com/MrJc01/crompressor/internal/trainer"
 )
 
@@ -462,5 +463,111 @@ func TestCDCTrainAndPackShiftedConcatenatedFiles(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(outRetro); !bytes.Equal(got, concat) {
 		t.Fatal("Retrocompatible CDC unpack mismatch")
+	}
+}
+
+func TestApproxArithDelta_2DAnd3D_BitExact(t *testing.T) {
+	dir := t.TempDir()
+
+	// Build a 2D RGB image (64x64x3 = 12,288 bytes) with rich non-repeating gradients ("apple" scene)
+	spec2D, err := nd.NewSpec([]int{64, 64, 3}, []int{16, 16, 3}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseImg := make([]byte, spec2D.RawBytes())
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			off := (y*64 + x) * 3
+			baseImg[off] = byte((x*3 + y*2) % 240 + 8)
+			baseImg[off+1] = byte((y*4 + x) % 240 + 8)
+			baseImg[off+2] = byte(((x ^ y) * 5) % 240 + 8)
+		}
+	}
+	tiledBase, err := spec2D.TileData(baseImg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	trainDir := filepath.Join(dir, "train2d")
+	os.MkdirAll(trainDir, 0755)
+	os.WriteFile(filepath.Join(trainDir, "base.tiles"), tiledBase, 0644)
+
+	brain := filepath.Join(dir, "brain2d.cromdb")
+	topts := trainer.DefaultTrainOptions()
+	topts.InputDir = trainDir
+	topts.OutputPath = brain
+	topts.ChunkSize = spec2D.TileBytes() // 768 bytes = 16x16x3
+	topts.MaxCodewords = 1024
+	if _, err := trainer.Train(topts); err != nil {
+		t.Fatalf("train 2D brain: %v", err)
+	}
+
+	// Create a NEW 2D image: same scene with +3 brightness shift and +/-1 sensor noise on every pixel.
+	newImg := make([]byte, len(baseImg))
+	for i := range baseImg {
+		noise := (i % 3) - 1 // -1, 0, +1
+		v := int(baseImg[i]) + 3 + noise
+		if v < 0 {
+			v = 0
+		} else if v > 255 {
+			v = 255
+		}
+		newImg[i] = byte(v)
+	}
+	tiledNew, err := spec2D.TileData(newImg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inPath := filepath.Join(dir, "new_img.tiles")
+	os.WriteFile(inPath, tiledNew, 0644)
+
+	// Pack with --approx (Multi-Index SimHash + IVF + SubArith lossless delta)
+	approxCrom := filepath.Join(dir, "new_approx.crom")
+	optsApprox := DefaultPackOptions()
+	optsApprox.UseApprox = true
+	optsApprox.MaxAvgByteDiff = 24.0
+	mApprox, err := Pack(inPath, approxCrom, brain, optsApprox)
+	if err != nil {
+		t.Fatalf("Pack --approx: %v", err)
+	}
+
+	// Pack without --approx (baseline)
+	plainCrom := filepath.Join(dir, "new_plain.crom")
+	mPlain, err := Pack(inPath, plainCrom, brain, DefaultPackOptions())
+	if err != nil {
+		t.Fatalf("Pack plain: %v", err)
+	}
+
+	t.Logf("2D noisy unseen image (12,288 B): --approx+SubArith=%d B vs plain=%d B", mApprox.PackedSize, mPlain.PackedSize)
+	if mApprox.PackedSize >= mPlain.PackedSize {
+		t.Fatalf("expected --approx+SubArith (%d B) < plain (%d B) on shifted/noisy 2D tiles", mApprox.PackedSize, mPlain.PackedSize)
+	}
+
+	// Unpack and Untile: must be 100% bit-exact to newImg
+	outTiled := filepath.Join(dir, "restored.tiles")
+	if err := Unpack(approxCrom, outTiled, brain, DefaultUnpackOptions()); err != nil {
+		t.Fatalf("Unpack --approx: %v", err)
+	}
+	gotTiled, _ := os.ReadFile(outTiled)
+	gotImg, err := spec2D.UntileData(gotTiled)
+	if err != nil {
+		t.Fatalf("UntileData: %v", err)
+	}
+	if !bytes.Equal(gotImg, newImg) {
+		t.Fatal("2D approx+SubArith restored image differs from original!")
+	}
+
+	// Also verify PackBytes + UnpackBytes with UseApprox
+	cbBytes, _ := os.ReadFile(brain)
+	memCrom, _, err := PackBytes(tiledNew, cbBytes, optsApprox)
+	if err != nil {
+		t.Fatalf("PackBytes --approx: %v", err)
+	}
+	memOut, err := UnpackBytes(memCrom, cbBytes, DefaultUnpackOptions())
+	if err != nil {
+		t.Fatalf("UnpackBytes --approx: %v", err)
+	}
+	if !bytes.Equal(memOut, tiledNew) {
+		t.Fatal("PackBytes/UnpackBytes --approx mismatch")
 	}
 }

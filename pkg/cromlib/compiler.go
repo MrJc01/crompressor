@@ -36,9 +36,11 @@ type PackOptions struct {
 	BrainEncrypt  bool   // Derive encryption key from the codebook's BuildHash (+ optional EncryptionKey) so literals cannot be read without the brain.
 	UseConvergentEncryption bool // If true, encrypts chunks individually via Hash-Derived Key
 	GlobalSecret  string // Secret for Convergent Encryption (avoids brute-forcing small chunks)
-	ChunkSize     int    // Size of the chunks (default 128)
-	UseCDC        bool   // If true, uses FastCDC Content-Defined Chunking instead of FixedChunker
-	UseACAC       bool   // If true, overrides CDC and uses Advanced Content-Aware Chunking
+	ChunkSize      int     // Size of the chunks (default 128)
+	UseCDC         bool    // If true, uses FastCDC Content-Defined Chunking instead of FixedChunker
+	UseApprox      bool    // If true, uses Multi-Index SimHash + IVF approximate search with lossless arithmetic delta (SubArith)
+	MaxAvgByteDiff float64 // Maximum average per-byte L1 diff (0..255) for approximate arithmetic matching (default 24.0)
+	UseACAC        bool    // If true, overrides CDC and uses Advanced Content-Aware Chunking
 	ACACDelimiter byte   // Delimiter char for ACAC (e.g. '\n' or ',')
 	MultiPass     bool   // If true, restricts codebook usage to Top-256 patterns via two-pass
 	MaxCompression bool  // If true, compresses blocks at zstd level 19: much slower, smaller output
@@ -319,8 +321,16 @@ func Pack(inputPath, outputPath, codebookPath string, opts PackOptions) (m *Metr
 	hasher := sha256.New()
 	
 	var searchers []*search.LSHSearcher
+	var approxSearchers []*search.ApproxSearcher
 	for _, cb := range cbs {
 		searchers = append(searchers, search.NewLSHSearcher(cb))
+		if opts.UseApprox {
+			approxSearchers = append(approxSearchers, search.NewApproxSearcher(cb))
+		}
+	}
+	maxAvgDiff := opts.MaxAvgByteDiff
+	if maxAvgDiff <= 0 {
+		maxAvgDiff = 24.0
 	}
 	
 	var fc chunker.Chunker
@@ -333,6 +343,9 @@ func Pack(inputPath, outputPath, codebookPath string, opts PackOptions) (m *Metr
 		} else {
 			fc = chunker.NewFastCDCChunker(opts.ChunkSize)
 		}
+	} else if opts.UseApprox {
+		// Approximate numeric/N-D matching keeps fixed tile/chunk boundaries intact.
+		fc = chunker.NewFixedChunker(opts.ChunkSize)
 	} else if len(cbs) > 0 && opts.ChunkSize >= search.AlignedMinCodewordSize {
 		fc = search.NewAlignedChunker(cbs[0])
 	} else {
@@ -467,6 +480,65 @@ func Pack(inputPath, outputPath, codebookPath string, opts PackOptions) (m *Metr
 							}
 						}
 						if exactFound {
+							continue
+						}
+
+						// Approximate search (Multi-Index SimHash + IVF) + lossless arithmetic delta (SubArith).
+						if opts.UseApprox && len(approxSearchers) > 0 {
+							var bestApprox search.ApproxMatch
+							bestApproxFound := false
+							var bestApproxCb uint8
+							for cbIdx, as := range approxSearchers {
+								if m, ok := as.FindNearestL1(chunk.Data, maxAvgDiff); ok {
+									if !bestApproxFound || m.L1Distance < bestApprox.L1Distance {
+										bestApprox = m
+										bestApproxFound = true
+										bestApproxCb = uint8(cbIdx)
+									}
+								}
+							}
+							if bestApproxFound {
+								var residual []byte
+								codeID := bestApprox.CodebookID
+								if opts.Mode != "edge" && bestApprox.L1Distance > 0 {
+									residual = delta.SubArith(chunk.Data, bestApprox.Pattern)
+									codeID = bestApprox.CodebookID | format.FlagIsArith
+								}
+								if opts.UseConvergentEncryption && opts.GlobalSecret != "" {
+									encryptedRes, errCrypto := crypto.ConvergentEncrypt([]byte(opts.GlobalSecret), residual)
+									if errCrypto != nil {
+										results[i] = processedChunk{err: errCrypto}
+										return
+									}
+									residual = encryptedRes
+								}
+								sim := 1.0 - (bestApprox.AvgByteDiff / 255.0)
+								if sim < 0 {
+									sim = 0
+								}
+								results[i] = processedChunk{
+									res: residual,
+									sim: sim,
+									entry: format.ChunkEntry{
+										CodebookID:    codeID,
+										CodebookIndex: bestApproxCb,
+										DeltaSize:     uint32(len(residual)),
+										OriginalSize:  uint32(chunk.Size),
+									},
+								}
+								continue
+							}
+							// No close numeric neighbor: store as literal compressed with BrainDict.
+							results[i] = processedChunk{
+								res: chunk.Data,
+								sim: 0.0,
+								entry: format.ChunkEntry{
+									CodebookID:    format.LiteralCodebookID,
+									CodebookIndex: format.LiteralCodebookIndex,
+									DeltaSize:     uint32(len(chunk.Data)),
+									OriginalSize:  uint32(chunk.Size),
+								},
+							}
 							continue
 						}
 

@@ -94,6 +94,10 @@ const (
 	// FlagIsPatch is applied to CodebookID (bit 60) to indicate the residual is a Micro-Patch (MyersDiff) instead of XOR.
 	FlagIsPatch uint64 = 1 << 60
 
+	// FlagIsArith is applied to CodebookID (bit 61) to indicate the residual is a
+	// lossless ZigZag modular arithmetic difference (SubArith/ApplyArith) instead of XOR.
+	FlagIsArith uint64 = 1 << 61
+
 	// LiteralCodebookID is a sentinel value (MAX_UINT64) used to mark chunks
 	// where no good codebook match was found. These chunks are stored verbatim
 	// in the delta pool without XOR against a pattern.

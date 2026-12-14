@@ -187,6 +187,7 @@ func (rr *RandomReader) ReadAt(dest []byte, off int64) (int, error) {
 				reconstructedChunk = res
 			} else {
 				isPatch := (entry.CodebookID & format.FlagIsPatch) != 0
+				isArith := (entry.CodebookID & format.FlagIsArith) != 0
 				cleanID := entry.CodebookID & 0x0FFFFFFFFFFFFFFF
 				pattern, err := rr.cb.Lookup(cleanID)
 				if err != nil {
@@ -204,6 +205,11 @@ func (rr *RandomReader) ReadAt(dest []byte, off int64) (int, error) {
 					if err != nil {
 						reconstructedChunk = res
 					}
+				} else if isArith {
+					if uint32(len(res)) > entry.OriginalSize {
+						res = res[:entry.OriginalSize]
+					}
+					reconstructedChunk = delta.ApplyArith(usablePattern, res)
 				} else {
 					if uint32(len(res)) > entry.OriginalSize {
 						res = res[:entry.OriginalSize]

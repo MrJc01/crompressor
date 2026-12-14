@@ -37,3 +37,18 @@ func Diff(original, pattern []byte) []byte {
 func ApplyPatch(pattern, script []byte) ([]byte, error) {
 	return delta.ApplyPatch(pattern, script)
 }
+
+// SubArith computes a lossless ZigZag modular arithmetic residual (original - pattern).
+func SubArith(original, pattern []byte) []byte {
+	return delta.SubArith(original, pattern)
+}
+
+// ApplyArith reconstructs original bytes bit-for-bit from pattern and a SubArith residual.
+func ApplyArith(pattern, residual []byte) []byte {
+	return delta.ApplyArith(pattern, residual)
+}
+
+// L1Distance returns the sum of absolute byte differences between a and b.
+func L1Distance(a, b []byte) uint64 {
+	return delta.L1Distance(a, b)
+}

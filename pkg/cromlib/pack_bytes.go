@@ -54,6 +54,14 @@ func PackBytes(input []byte, codebookData []byte, opts PackOptions) ([]byte, *Me
 	defer cb.Close()
 
 	searcher := search.NewLSHSearcher(cb)
+	var approxSearcher *search.ApproxSearcher
+	if opts.UseApprox {
+		approxSearcher = search.NewApproxSearcher(cb)
+	}
+	maxAvgDiff := opts.MaxAvgByteDiff
+	if maxAvgDiff <= 0 {
+		maxAvgDiff = 24.0
+	}
 
 	// Chunks must have the size of the codewords to match them exactly.
 	chunkSize = int(cb.CodewordSize())
@@ -74,7 +82,7 @@ func PackBytes(input []byte, codebookData []byte, opts PackOptions) ([]byte, *Me
 	var fc chunker.Chunker = chunker.NewFixedChunker(chunkSize)
 	if cb.IsCDC() || opts.UseCDC {
 		fc = chunker.NewBoundedFastCDCChunker(chunkSize)
-	} else if chunkSize >= search.AlignedMinCodewordSize {
+	} else if !opts.UseApprox && chunkSize >= search.AlignedMinCodewordSize {
 		fc = search.NewAlignedChunker(cb)
 	}
 	var blocks [][]byte
@@ -96,6 +104,33 @@ func PackBytes(input []byte, codebookData []byte, opts PackOptions) ([]byte, *Me
 				hitCount++
 				totalSimilarity++
 				continue
+			}
+
+			if opts.UseApprox && approxSearcher != nil {
+				if m, ok := approxSearcher.FindNearestL1(chunk.Data, maxAvgDiff); ok {
+					var residual []byte
+					codeID := m.CodebookID
+					if opts.Mode != "edge" && m.L1Distance > 0 {
+						residual = delta.SubArith(chunk.Data, m.Pattern)
+						codeID = m.CodebookID | format.FlagIsArith
+					}
+					sim := 1.0 - (m.AvgByteDiff / 255.0)
+					if sim < 0 {
+						sim = 0
+					}
+					totalSimilarity += sim
+					hitCount++
+					entries = append(entries, format.ChunkEntry{
+						CodebookID:    codeID,
+						CodebookIndex: 0,
+						DeltaOffset:   currentOffset,
+						DeltaSize:     uint32(len(residual)),
+						OriginalSize:  uint32(chunk.Size),
+					})
+					deltaPool = append(deltaPool, residual...)
+					currentOffset += uint64(len(residual))
+					continue
+				}
 			}
 
 			chunkEntropy := entropy.Shannon(chunk.Data)
