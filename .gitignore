@@ -5,6 +5,7 @@
 /crompressor_gui
 /basic_usage
 *.exe
+*.wasm
 
 # Go
 vendor/

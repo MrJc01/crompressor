@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crompressor Studio — Motor Go WebAssembly Real</title>
+  <style>
+    :root {
+      --bg: #0b1120; --panel: #111827; --panel2: #0f172a;
+      --border: #1f2937; --border-hi: #334155;
+      --text: #e2e8f0; --muted: #94a3b8;
+      --accent: #38bdf8; --accent-bg: #0284c7;
+      --ok: #4ade80; --warn: #fbbf24; --err: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; padding: 1.5rem 1rem 3rem; }
+    .wrap { max-width: 1040px; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem; border-bottom: 1px solid var(--border); padding-bottom: 1rem; }
+    h1 { color: var(--accent); font-size: 1.55rem; }
+    .sub { color: var(--muted); font-size: 0.88rem; margin-top: 0.2rem; }
+    .badge { font-family: ui-monospace, monospace; font-size: 0.78rem; padding: 0.35rem 0.75rem; border-radius: 999px; background: #1e293b; border: 1px solid var(--border-hi); color: var(--muted); }
+    .badge.ok { border-color: #22c55e; color: #86efac; }
+    .badge.err { border-color: #ef4444; color: #fca5a5; }
+
+    .tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+    .tab { background: var(--panel); color: var(--muted); border: 1px solid var(--border-hi); border-radius: 8px; padding: 0.6rem 1rem; font-size: 0.88rem; font-weight: 600; cursor: pointer; }
+    .tab:hover { color: #fff; border-color: var(--accent); }
+    .tab.active { background: var(--accent-bg); border-color: var(--accent); color: #fff; }
+    .pane.hidden { display: none; }
+
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1.15rem; margin-bottom: 1rem; display: flex; flex-direction: column; gap: 0.75rem; }
+    .card h2 { font-size: 1.02rem; color: #7dd3fc; }
+    .hint { font-size: 0.84rem; color: var(--muted); line-height: 1.5; }
+    .row { display: flex; gap: 0.65rem; flex-wrap: wrap; align-items: center; }
+    button { background: var(--accent-bg); color: #fff; border: none; border-radius: 6px; padding: 0.52rem 0.95rem; font-weight: 600; cursor: pointer; font-size: 0.86rem; }
+    button:hover:not(:disabled) { background: #0369a1; }
+    button.ok { background: #15803d; }
+    button.ok:hover:not(:disabled) { background: #166534; }
+    button.sec { background: #334155; }
+    button.sec:hover:not(:disabled) { background: #475569; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    input[type="file"], input[type="number"], select { background: #1e293b; color: #f8fafc; border: 1px solid var(--border-hi); border-radius: 6px; padding: 0.42rem 0.6rem; font-size: 0.84rem; }
+    label { font-size: 0.84rem; color: #cbd5e1; display: inline-flex; align-items: center; gap: 0.4rem; }
+
+    .metrics { font-family: ui-monospace, monospace; font-size: 0.82rem; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem; line-height: 1.65; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; }
+    .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.6rem; }
+    .stat { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem 0.8rem; }
+    .stat span { display: block; font-size: 0.74rem; color: var(--muted); }
+    .stat b { font-family: ui-monospace, monospace; font-size: 0.96rem; color: #f8fafc; }
+    .stat b.ok { color: var(--ok); }
+    .stat b.err { color: var(--err); }
+
+    .frame-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.9rem; }
+    .frame-box { background: #020617; border: 1px solid var(--border-hi); border-radius: 8px; padding: 0.6rem; display: flex; flex-direction: column; gap: 0.4rem; }
+    .frame-box span { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+    .frame-box canvas { width: 100%; height: auto; border-radius: 4px; background: #000; display: block; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Crompressor Studio (Go WASM)</h1>
+        <p class="sub">Motor real de compressão por cérebro compartilhado (<code>.cromdb</code> → <code>.crom</code>) + verificação SHA-256 bit a bit no navegador.</p>
+      </div>
+      <div id="status" class="badge">Carregando crompressor.wasm...</div>
+    </header>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="files">1. Arquivos (.cromdb / .crom)</button>
+      <button class="tab" data-tab="visual">2. Visualizador Real de Blocos (Imagem / Vídeo)</button>
+      <button class="tab" data-tab="bench">3. Benchmark Honesto (Visto vs Shift vs Aleatório)</button>
+    </div>
+
+    <!-- ABA 1: ARQUIVOS REAIS -->
+    <div id="pane-files" class="pane">
+      <div class="card">
+        <h2>Passo 1 — Cérebro (.cromdb)</h2>
+        <p class="hint">Treine um cérebro real a partir de qualquer arquivo seu (ex.: código, logs, banco, versão anterior) ou carregue um <code>.cromdb</code> já pronto.</p>
+        <div class="row">
+          <input type="file" id="trainInput" />
+          <label>Bloco (B): <input type="number" id="chunkSize" value="4096" min="128" step="128" style="width:90px" /></label>
+          <button id="btnTrain" disabled>Treinar Cérebro</button>
+          <button id="btnDownloadCB" class="sec" disabled>Baixar .cromdb</button>
+        </div>
+        <div class="row">
+          <span class="hint">Ou carregue um <code>.cromdb</code> existente:</span>
+          <input type="file" id="cbInput" accept=".cromdb" />
+        </div>
+        <div id="brainInfo" class="metrics">Nenhum cérebro carregado.</div>
+      </div>
+
+      <div class="card">
+        <h2>Passo 2 — Comprimir (.crom) com AlignedChunker + Zstd</h2>
+        <div class="row">
+          <input type="file" id="packInput" />
+          <button id="btnPack" disabled>Comprimir (Pack)</button>
+          <button id="btnDownloadCrom" class="sec" disabled>Baixar .crom</button>
+        </div>
+        <div id="packInfo" class="metrics">Carregue ou treine um cérebro acima e selecione um arquivo para comprimir.</div>
+      </div>
+
+      <div class="card">
+        <h2>Passo 3 — Restaurar e Conferir SHA-256 (bit a bit)</h2>
+        <div class="row">
+          <button id="btnUnpack" class="ok" disabled>Descomprimir .crom e Conferir SHA-256</button>
+          <button id="btnDownloadRestored" class="sec" disabled>Baixar Restaurado</button>
+        </div>
+        <div id="unpackInfo" class="metrics">Aguardando um arquivo .crom empacotado.</div>
+      </div>
+    </div>
+
+    <!-- ABA 2: VISUALIZADOR REAL DE BLOCOS EM IMAGENS / FRAMES DE VÍDEO -->
+    <div id="pane-visual" class="pane hidden">
+      <div class="card">
+        <h2>Mapa Real de Deduplicação em Quadros de Imagem / Vídeo</h2>
+        <p class="hint">
+          O motor treina um <code>.cromdb</code> no <b>Frame A</b>, comprime o <b>Frame B</b> em <code>.crom</code> e lê a tabela real de chunks via <code>CromInspect()</code>:<br/>
+          <b style="color:#4ade80">■ Verde</b> = blocos idênticos já no cérebro (viraram apenas IDs de 4 bytes!) &nbsp;|&nbsp;
+          <b style="color:#f87171">■ Vermelho</b> = blocos literais novos (tiveram que viajar pela rede).<br/>
+          Experimente subir o slider de <b>Ruído de Câmera</b> para enxergar ao vivo por que ruído de sensor quebra a deduplicação exata!
+        </p>
+        <div class="row">
+          <button id="btnGenFrames" disabled>Gerar 2 Frames (Câmera Fixa + Objeto Movendo)</button>
+          <label>Bloco (B):
+            <select id="visChunk">
+              <option value="1024">1024 B</option>
+              <option value="4096" selected>4096 B</option>
+            </select>
+          </label>
+          <label>Ruído de Câmera: <input type="range" id="visNoise" min="0" max="6" step="1" value="0" /> <span id="visNoiseVal">0 (limpo)</span></label>
+        </div>
+        <div class="row">
+          <label>Ou suba suas próprias imagens — Frame A: <input type="file" id="imgAIn" accept="image/*" /></label>
+          <label>Frame B: <input type="file" id="imgBIn" accept="image/*" /></label>
+          <button id="btnRunCustomImg" class="ok" disabled>Comparar Minhas 2 Imagens</button>
+        </div>
+
+        <div class="stat-grid">
+          <div class="stat"><span>Frame B Original (RGBA)</span><b id="vOrig">—</b></div>
+          <div class="stat"><span>Frame B em .crom</span><b id="vPacked">—</b></div>
+          <div class="stat"><span>Redução Real</span><b id="vRatio">—</b></div>
+          <div class="stat"><span>Blocos Hit (Verde)</span><b id="vHits" class="ok">—</b></div>
+          <div class="stat"><span>Blocos Literais (Vermelho)</span><b id="vLits" class="err">—</b></div>
+          <div class="stat"><span>Integridade SHA-256</span><b id="vSha">—</b></div>
+        </div>
+
+        <div class="frame-grid">
+          <div class="frame-box"><span>Frame A (Treina o Cérebro .cromdb)</span><canvas id="cvA" width="320" height="200"></canvas></div>
+          <div class="frame-box"><span>Frame B (Enviado via .crom)</span><canvas id="cvB" width="320" height="200"></canvas></div>
+          <div class="frame-box"><span>Mapa Real do .crom (Verde=Cérebro | Vermelho=Novo)</span><canvas id="cvMap" width="320" height="200"></canvas></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ABA 3: BENCHMARK HONESTO -->
+    <div id="pane-bench" class="pane hidden">
+      <div class="card">
+        <h2>Benchmark Real no Motor Go WASM (256 KB por caso, SHA-256 conferido)</h2>
+        <p class="hint">
+          Separa honestamente o que o cérebro já conhece (incluindo inserção de bytes no início que desloca o arquivo todo!) de dados novos parecidos e dados aleatórios de alta entropia (limite de Shannon).
+        </p>
+        <div class="row">
+          <button id="btnRunBench" disabled>▶ Rodar Benchmark Completo (4 Cenários Reais)</button>
+        </div>
+        <div id="benchOut" class="metrics">Aguardando clique...</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="wasm_exec.js"></script>
+  <script>
+    const $ = id => document.getElementById(id);
+    const go = new Go();
+    let wasmReady = false;
+    let currentCodebook = null, currentOriginal = null, currentOriginalName = "arquivo.bin", currentCrom = null, currentRestored = null;
+
+    // Tabs
+    document.querySelectorAll(".tab").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".pane").forEach(p => p.classList.add("hidden"));
+        btn.classList.add("active");
+        $("pane-" + btn.dataset.tab).classList.remove("hidden");
+      };
+    });
+
+    async function sha256Hex(uint8) {
+      const h = await crypto.subtle.digest("SHA-256", uint8);
+      return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, "0")).join("");
+    }
+    function fmtBytes(n) {
+      if (n < 1024) return n + " B";
+      if (n < 1048576) return (n / 1024).toFixed(2) + " KB";
+      return (n / 1048576).toFixed(2) + " MB";
+    }
+    function downloadBytes(bytes, name) {
+      const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+      const a = document.createElement("a"); a.href = url; a.download = name; a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    WebAssembly.instantiateStreaming(fetch("crompressor.wasm"), go.importObject)
+      .then(res => {
+        go.run(res.instance);
+        wasmReady = true;
+        $("status").textContent = "OK: " + CromVersion();
+        $("status").className = "badge ok";
+        $("btnTrain").disabled = false;
+        $("btnGenFrames").disabled = false;
+        $("btnRunCustomImg").disabled = false;
+        $("btnRunBench").disabled = false;
+      })
+      .catch(err => {
+        $("status").textContent = "Erro WASM: " + err;
+        $("status").className = "badge err";
+      });
+
+    // === ABA 1: ARQUIVOS ===
+    $("btnTrain").onclick = async () => {
+      const f = $("trainInput").files[0];
+      if (!f) { alert("Selecione um arquivo para treinar o cérebro."); return; }
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      const cs = parseInt($("chunkSize").value, 10) || 4096;
+      const res = CromTrain(bytes, cs, 8192);
+      if (res.error) { $("brainInfo").textContent = "Erro: " + res.error; return; }
+      currentCodebook = res.codebook;
+      $("btnDownloadCB").disabled = false;
+      $("btnPack").disabled = false;
+      $("brainInfo").textContent = `✔ Cérebro treinado com ${f.name} (${fmtBytes(bytes.length)})\n  .cromdb = ${fmtBytes(res.size)} | Bloco: ${res.chunkSize} B | Tempo: ${res.durationMs.toFixed(2)} ms`;
+    };
+    $("cbInput").onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      currentCodebook = new Uint8Array(await f.arrayBuffer());
+      $("btnDownloadCB").disabled = false; $("btnPack").disabled = false;
+      $("brainInfo").textContent = `✔ Cérebro carregado: ${f.name} (${fmtBytes(currentCodebook.length)})`;
+    };
+    $("btnDownloadCB").onclick = () => currentCodebook && downloadBytes(currentCodebook, "cerebro.cromdb");
+
+    $("btnPack").onclick = async () => {
+      const f = $("packInput").files[0] || $("trainInput").files[0];
+      if (!f || !currentCodebook) { alert("Selecione um arquivo e tenha um cérebro carregado."); return; }
+      currentOriginalName = f.name;
+      currentOriginal = new Uint8Array(await f.arrayBuffer());
+      const res = CromPack(currentOriginal, currentCodebook);
+      if (res.error) { $("packInfo").textContent = "Erro: " + res.error; return; }
+      currentCrom = res.data;
+      const insp = CromInspect(currentCrom);
+      $("btnDownloadCrom").disabled = false; $("btnUnpack").disabled = false;
+      $("packInfo").textContent =
+        `Arquivo:    ${f.name}\n` +
+        `Original:   ${res.originalSize.toLocaleString()} bytes\n` +
+        `Comprimido: ${res.compressedSize.toLocaleString()} bytes (${res.ratio})\n` +
+        `Blocos:     ${insp.hits} hits do cérebro (${fmtBytes(insp.hitBytes)}) | ${insp.literals} literais (${fmtBytes(insp.literalBytes)})\n` +
+        `Entropia:   ${res.entropy} | Tempo: ${res.durationMs.toFixed(2)} ms`;
+    };
+    $("btnDownloadCrom").onclick = () => currentCrom && downloadBytes(currentCrom, currentOriginalName + ".crom");
+
+    $("btnUnpack").onclick = async () => {
+      if (!currentCrom || !currentCodebook) return;
+      const res = CromUnpack(currentCrom, currentCodebook);
+      if (res.error) { $("unpackInfo").textContent = "Erro: " + res.error; return; }
+      currentRestored = res.data;
+      $("btnDownloadRestored").disabled = false;
+      const hOrig = currentOriginal ? await sha256Hex(currentOriginal) : "(sem original)";
+      const ok = currentOriginal && hOrig === res.sha256;
+      $("unpackInfo").textContent =
+        `Restaurado:   ${res.size.toLocaleString()} bytes em ${res.durationMs.toFixed(2)} ms\n` +
+        `SHA-256 Orig: ${hOrig}\n` +
+        `SHA-256 Rest: ${res.sha256}\n` +
+        `Integridade:  ${ok ? "✔ BIT-EXACT CONFIRMADO (100% IDÊNTICO)" : "✗ DIVERGÊNCIA"}`;
+    };
+    $("btnDownloadRestored").onclick = () => currentRestored && downloadBytes(currentRestored, "restaurado_" + currentOriginalName);
+
+    // === ABA 2: VISUALIZADOR REAL DE BLOCOS EM FRAMES DE VÍDEO / IMAGENS ===
+    $("visNoise").oninput = e => {
+      const v = +e.target.value;
+      $("visNoiseVal").textContent = v === 0 ? "0 (limpo)" : `±${v} (ruído de sensor)`;
+    };
+
+    function drawSyntheticScene(ctx, w, h, objX, noiseAmp) {
+      // Static fixed-camera background (studio / classroom / street)
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, "#1e293b"); g.addColorStop(0.65, "#0f172a"); g.addColorStop(1, "#334155");
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      // Static buildings / whiteboard / grid
+      ctx.fillStyle = "#1e3a5f"; ctx.fillRect(20, 30, 120, 80);
+      ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2; ctx.strokeRect(20, 30, 120, 80);
+      ctx.fillStyle = "#e2e8f0"; ctx.font = "bold 13px monospace"; ctx.fillText("CROM CAM 01", 32, 65);
+      ctx.fillStyle = "#475569"; ctx.fillRect(190, 40, 100, 90);
+      ctx.fillStyle = "#0f172a";
+      for (let x = 200; x < 280; x += 22) for (let y = 52; y < 115; y += 22) ctx.fillRect(x, y, 12, 14);
+      // Floor stripe
+      ctx.fillStyle = "#64748b"; ctx.fillRect(0, 155, w, 4);
+      // Moving subject (the ONLY part that changed between Frame A and Frame B!)
+      ctx.fillStyle = "#f97316";
+      ctx.beginPath(); ctx.arc(objX, 138, 16, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#fef08a";
+      ctx.fillRect(objX - 6, 132, 12, 6);
+
+      if (noiseAmp > 0) {
+        const img = ctx.getImageData(0, 0, w, h);
+        const d = img.data;
+        let seed = objX * 7919 + noiseAmp * 31;
+        for (let i = 0; i < d.length; i += 4) {
+          seed = (seed * 1664525 + 1013904223) >>> 0;
+          const n = ((seed >>> 24) % (noiseAmp * 2 + 1)) - noiseAmp;
+          d[i] = Math.max(0, Math.min(255, d[i] + n));
+          d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + n));
+          d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + n));
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+    }
+
+    async function compareCanvases() {
+      const cvA = $("cvA"), cvB = $("cvB"), cvMap = $("cvMap");
+      const w = cvA.width, h = cvA.height;
+      const ctxA = cvA.getContext("2d"), ctxB = cvB.getContext("2d"), ctxM = cvMap.getContext("2d");
+      const rawA = new Uint8Array(ctxA.getImageData(0, 0, w, h).data.buffer);
+      const rawB = new Uint8Array(ctxB.getImageData(0, 0, w, h).data.buffer);
+      const cs = parseInt($("visChunk").value, 10) || 4096;
+
+      const tr = CromTrain(rawA, cs, 8192);
+      if (tr.error) { alert("Erro CromTrain: " + tr.error); return; }
+      const pk = CromPack(rawB, tr.codebook);
+      if (pk.error) { alert("Erro CromPack: " + pk.error); return; }
+      const insp = CromInspect(pk.data);
+      const up = CromUnpack(pk.data, tr.codebook);
+      const ok = (await sha256Hex(rawB)) === up.sha256;
+      const pct = (1 - pk.compressedSize / pk.originalSize) * 100;
+
+      $("vOrig").textContent = fmtBytes(pk.originalSize);
+      $("vPacked").textContent = fmtBytes(pk.compressedSize);
+      $("vRatio").textContent = pct.toFixed(2) + "%";
+      $("vRatio").className = pct >= 50 ? "ok" : "";
+      $("vHits").textContent = `${insp.hits} (${fmtBytes(insp.hitBytes)})`;
+      $("vLits").textContent = `${insp.literals} (${fmtBytes(insp.literalBytes)})`;
+      $("vSha").textContent = ok ? "BIT-EXACT ✔" : "ERRO ✗";
+      $("vSha").className = ok ? "ok" : "err";
+
+      // Paint EXACT chunk map directly onto Frame B!
+      const mapImg = ctxB.getImageData(0, 0, w, h);
+      const md = mapImg.data;
+      const chunks = insp.chunks; // pairs [origSize, isLiteral]
+      let byteOff = 0;
+      for (let i = 0; i < chunks.length; i += 2) {
+        const span = chunks[i];
+        const isLit = chunks[i + 1] === 1;
+        const end = Math.min(md.length, byteOff + span);
+        for (let p = byteOff - (byteOff % 4); p < end; p += 4) {
+          if (isLit) {
+            md[p] = Math.min(255, md[p] * 0.45 + 190);
+            md[p + 1] = md[p + 1] * 0.35;
+            md[p + 2] = md[p + 2] * 0.35;
+          } else {
+            md[p] = md[p] * 0.45;
+            md[p + 1] = Math.min(255, md[p + 1] * 0.55 + 110);
+            md[p + 2] = md[p + 2] * 0.45;
+          }
+        }
+        byteOff += span;
+      }
+      ctxM.putImageData(mapImg, 0, 0);
+    }
+
+    $("btnGenFrames").onclick = async () => {
+      const cvA = $("cvA"), cvB = $("cvB"), cvMap = $("cvMap");
+      cvA.width = cvB.width = cvMap.width = 320;
+      cvA.height = cvB.height = cvMap.height = 200;
+      const noise = parseInt($("visNoise").value, 10) || 0;
+      drawSyntheticScene(cvA.getContext("2d"), 320, 200, 90, 0);
+      drawSyntheticScene(cvB.getContext("2d"), 320, 200, 225, noise);
+      await compareCanvases();
+    };
+
+    function loadFileToCanvas(file, canvas, w, h) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          canvas.width = w; canvas.height = h;
+          canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+          URL.revokeObjectURL(img.src);
+          resolve();
+        };
+        img.onerror = reject;
+        img.src = URL.createObjectURL(file);
+      });
+    }
+
+    $("btnRunCustomImg").onclick = async () => {
+      const fA = $("imgAIn").files[0], fB = $("imgBIn").files[0];
+      if (!fA || !fB) { alert("Selecione as duas imagens (Frame A e Frame B)."); return; }
+      await loadFileToCanvas(fA, $("cvA"), 320, 200);
+      await loadFileToCanvas(fB, $("cvB"), 320, 200);
+      $("cvMap").width = 320; $("cvMap").height = 200;
+      await compareCanvases();
+    };
+
+    // === ABA 3: BENCHMARK HONESTO ===
+    $("btnRunBench").onclick = async () => {
+      $("benchOut").textContent = "Executando os 4 cenários reais em Go WebAssembly...";
+      const SIZE = 256 * 1024;
+      const base = new Uint8Array(SIZE);
+      let seed = 20261214;
+      for (let i = 0; i < SIZE; i++) { seed = (seed * 1664525 + 1013904223) >>> 0; base[i] = (seed >>> 24) & 0xff; }
+
+      const tr = CromTrain(base, 4096, 8192);
+
+      // Scenario 2: +17 bytes inserted at byte 0 (shifts EVERY offset!)
+      const shifted = new Uint8Array(17 + SIZE);
+      shifted.set(new TextEncoder().encode("INSERTED_AT_ZERO!"), 0);
+      shifted.set(base, 17);
+
+      // Scenario 3: 5% modified in middle (like a LoRA / patch release)
+      const patched = base.slice();
+      for (let i = 100000; i < 113107; i++) patched[i] ^= 0x5A;
+
+      // Scenario 4: Completely unseen high-entropy random bytes
+      const unseen = new Uint8Array(SIZE);
+      let s2 = 987654321;
+      for (let i = 0; i < SIZE; i++) { s2 = (s2 * 1664525 + 1013904223) >>> 0; unseen[i] = (s2 >>> 24) & 0xff; }
+
+      const lines = [
+        `Cérebro treinado: ${fmtBytes(tr.size)} (bloco 4096 B) em ${tr.durationMs.toFixed(1)} ms\n`,
+        "Cenário (256 KB cada)                      | .crom       | Redução  | Hit Rate | SHA-256",
+        "-------------------------------------------+-------------+----------+----------+--------"
+      ];
+      for (const [label, data] of [
+        ["1. Arquivo já conhecido (idêntico)        ", base],
+        ["2. +17 bytes inseridos no byte 0 (shift!) ", shifted],
+        ["3. 5% modificado no meio (nova versão)    ", patched],
+        ["4. Dados aleatórios novos (limite Shannon)", unseen]
+      ]) {
+        const pk = CromPack(data, tr.codebook);
+        const up = CromUnpack(pk.data, tr.codebook);
+        const ok = (await sha256Hex(data)) === up.sha256;
+        const pct = (1 - pk.compressedSize / pk.originalSize) * 100;
+        lines.push(`${label} | ${fmtBytes(pk.compressedSize).padEnd(11)} | ${pct.toFixed(2).padStart(6)}%  | ${pk.hitRate.padStart(8)} | ${ok ? "OK ✔" : "ERRO"}`);
+      }
+      $("benchOut").textContent = lines.join("\n");
+    };
+  </script>
+</body>
+</html>

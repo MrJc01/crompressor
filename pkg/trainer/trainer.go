@@ -23,3 +23,8 @@ func DefaultTrainOptions() TrainOptions {
 func Train(opts TrainOptions) (*TrainResult, error) {
 	return trainer.Train(opts)
 }
+
+// TrainBytes trains a .cromdb codebook entirely in memory (WASM / embedded friendly).
+func TrainBytes(data []byte, chunkSize int, maxCodewords int) ([]byte, error) {
+	return trainer.TrainBytes(data, chunkSize, maxCodewords)
+}

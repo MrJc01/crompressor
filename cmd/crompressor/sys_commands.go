@@ -32,6 +32,7 @@ func addSystemCommands(rootCmd *cobra.Command) {
 	rootCmd.AddCommand(mountCmd())
 	rootCmd.AddCommand(cromfsCmd())
 	rootCmd.AddCommand(llmVfsCmd())
+	rootCmd.AddCommand(webCmd())
 }
 func daemonCmd() *cobra.Command {
 	var codebookPath, dataDir, encKey string

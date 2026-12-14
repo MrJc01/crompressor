@@ -4,6 +4,11 @@ build:
 	@mkdir -p bin
 	go build -o bin/crompressor ./cmd/crompressor
 
+build-wasm:
+	@mkdir -p examples/www
+	GOOS=js GOARCH=wasm go build -o examples/www/crompressor.wasm ./cmd/crompressor-wasm
+	@WASM_EXEC="$$(go env GOROOT)/lib/wasm/wasm_exec.js"; [ -f "$$WASM_EXEC" ] || WASM_EXEC="$$(go env GOROOT)/misc/wasm/wasm_exec.js"; rm -f examples/www/wasm_exec.js && cp "$$WASM_EXEC" examples/www/wasm_exec.js && chmod 644 examples/www/wasm_exec.js
+
 test:
 	@mkdir -p .go-tmp
 	GOTMPDIR="$(shell pwd)/.go-tmp" go test -v -race ./...
