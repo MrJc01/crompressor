@@ -24,6 +24,7 @@ type TrainOptions struct {
 	OnProgress   func(bytesProcessed int)
 	DataAugmentation bool // Applies bit shifts before elite selection to combat overfitting
 	UseBPE           bool // Uses Byte-Pair Encoding abstraction instead of raw frequencies
+	UseCDC           bool // Uses bounded FastCDC Content-Defined Chunking (aligned with pack --cdc)
 
 	// UpdatePath: path to an existing .cromdb to update incrementally.
 	// By default, existing patterns are seeded with a high initial count and
@@ -74,6 +75,18 @@ func Train(opts TrainOptions) (*TrainResult, error) {
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = 4
 	}
+	if opts.UpdatePath != "" {
+		// Preserve CDC mode and slot size when updating an existing CDC codebook.
+		if existingCB, errOpen := codebook.Open(opts.UpdatePath); errOpen == nil {
+			if existingCB.IsCDC() {
+				opts.UseCDC = true
+			}
+			if opts.ChunkSize <= 0 {
+				opts.ChunkSize = int(existingCB.CodewordSize())
+			}
+			existingCB.Close()
+		}
+	}
 	if opts.ChunkSize <= 0 {
 		opts.ChunkSize = chunker.DefaultChunkSize
 	}
@@ -104,7 +117,12 @@ func Train(opts TrainOptions) (*TrainResult, error) {
 
 	// Phase 2: Concurrent chunking and frequency counting
 	ft := NewFrequencyTable()
-	fc := chunker.NewFixedChunker(opts.ChunkSize)
+	var fc chunker.Chunker
+	if opts.UseCDC {
+		fc = chunker.NewBoundedFastCDCChunker(opts.ChunkSize)
+	} else {
+		fc = chunker.NewFixedChunker(opts.ChunkSize)
+	}
 
 	type trainFile struct {
 		path string
@@ -158,7 +176,11 @@ func Train(opts TrainOptions) (*TrainResult, error) {
 						} else {
 							chunks := fc.Split(buf[:n])
 							for _, c := range chunks {
-								if len(c.Data) != opts.ChunkSize {
+								if opts.UseCDC {
+									if len(c.Data) == 0 || len(c.Data) > opts.ChunkSize {
+										continue
+									}
+								} else if len(c.Data) != opts.ChunkSize {
 									continue
 								}
 								if opts.DataAugmentation {
@@ -242,7 +264,11 @@ func Train(opts TrainOptions) (*TrainResult, error) {
 				seen := make(map[uint64]bool, len(existingPatterns))
 				selected = make([][]byte, 0, max(len(existingPatterns), opts.MaxCodewords))
 				for _, p := range existingPatterns {
-					if len(p) == opts.ChunkSize {
+					validLen := len(p) == opts.ChunkSize
+					if opts.UseCDC {
+						validLen = len(p) > 0 && len(p) <= opts.ChunkSize
+					}
+					if validLen {
 						selected = append(selected, p)
 						seen[hashPattern(p)] = true
 						mergedPatterns++
@@ -268,7 +294,11 @@ func Train(opts TrainOptions) (*TrainResult, error) {
 				replacedSlots = 0
 			} else {
 				for _, p := range existingPatterns {
-					if len(p) == opts.ChunkSize {
+					validLen := len(p) == opts.ChunkSize
+					if opts.UseCDC {
+						validLen = len(p) > 0 && len(p) <= opts.ChunkSize
+					}
+					if validLen {
 						ft.RecordWithCount(p, 100)
 						mergedPatterns++
 					}
@@ -309,7 +339,7 @@ func Train(opts TrainOptions) (*TrainResult, error) {
 	}
 
 	// Phase 4: Write codebook
-	if err := WriteCodebookOrdered(opts.OutputPath, selected, opts.AppendOnly); err != nil {
+	if err := WriteCodebookWithOptions(opts.OutputPath, selected, opts.ChunkSize, opts.AppendOnly, opts.UseCDC); err != nil {
 		return nil, err
 	}
 

@@ -334,3 +334,133 @@ func TestFileThatNeedsBrainExplainsIt(t *testing.T) {
 		t.Fatal("expected an error without the brain")
 	}
 }
+
+func TestCDCTrainAndPackShiftedConcatenatedFiles(t *testing.T) {
+	dir := t.TempDir()
+	corpus := filepath.Join(dir, "corpus")
+	os.MkdirAll(corpus, 0755)
+
+	fileA := randomBytes(256 * 1024)
+	fileB := randomBytes(256 * 1024)
+	// Shifted copy of fileA with 137-byte prefix: CDC training must deduplicate it instead of doubling patterns.
+	shiftedA := append(randomBytes(137), fileA...)
+
+	os.WriteFile(filepath.Join(corpus, "a.bin"), fileA, 0644)
+	os.WriteFile(filepath.Join(corpus, "a_shifted.bin"), shiftedA, 0644)
+	os.WriteFile(filepath.Join(corpus, "b.bin"), fileB, 0644)
+
+	brainV1 := filepath.Join(dir, "cdc_v1.cromdb")
+	topts := trainer.DefaultTrainOptions()
+	topts.InputDir = corpus
+	topts.OutputPath = brainV1
+	topts.ChunkSize = 4096
+	topts.MaxCodewords = 4096
+	topts.UseCDC = true
+	res1, err := trainer.Train(topts)
+	if err != nil {
+		t.Fatalf("CDC train failed: %v", err)
+	}
+	// With 512 KiB of unique content (a + b) plus 137B shift copy of a (768 KiB total),
+	// average bounded CDC chunk (~2.6 KiB) gives ~200 unique patterns instead of ~300.
+	if res1.SelectedElite == 0 {
+		t.Fatal("CDC train produced 0 codewords")
+	}
+
+	// Build a concatenated archive with arbitrary shifted offsets (like a .tar or concatenated video)
+	concat := make([]byte, 0, len(fileA)+len(fileB)+2000)
+	concat = append(concat, randomBytes(512)...)
+	concat = append(concat, fileA...)
+	concat = append(concat, make([]byte, 777)...) // trailing/interleaved zeros edge case
+	concat = append(concat, fileB...)
+	concat = append(concat, 0, 0, 0, 0)
+
+	inPath := filepath.Join(dir, "concat.bin")
+	os.WriteFile(inPath, concat, 0644)
+
+	// 1. Pack with explicit --cdc AND with auto-detected CDC (UseCDC: false)
+	for _, explicitCDC := range []bool{true, false} {
+		label := "auto"
+		if explicitCDC {
+			label = "explicit"
+		}
+		cromPath := filepath.Join(dir, "concat_"+label+".crom")
+		opts := DefaultPackOptions()
+		opts.UseCDC = explicitCDC
+		m, err := Pack(inPath, cromPath, brainV1, opts)
+		if err != nil {
+			t.Fatalf("Pack (%s): %v", label, err)
+		}
+		// Shifted concatenation of known files should shrink by >95%
+		if m.PackedSize > uint64(len(concat)/20) {
+			t.Fatalf("Pack (%s): expected >95%% reduction on shifted concat, got %d / %d bytes (%.2f%%)",
+				label, m.PackedSize, len(concat), float64(m.PackedSize)/float64(len(concat))*100)
+		}
+		outPath := filepath.Join(dir, "concat_"+label+".out")
+		if err := Unpack(cromPath, outPath, brainV1, DefaultUnpackOptions()); err != nil {
+			t.Fatalf("Unpack (%s): %v", label, err)
+		}
+		got, _ := os.ReadFile(outPath)
+		if !bytes.Equal(got, concat) {
+			t.Fatalf("Unpack (%s): bit-exact mismatch", label)
+		}
+	}
+
+	// 2. PackBytes + UnpackBytes with CDC brain
+	cbBytes, err := os.ReadFile(brainV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packedMem, mMem, err := PackBytes(concat, cbBytes, DefaultPackOptions())
+	if err != nil {
+		t.Fatalf("PackBytes CDC: %v", err)
+	}
+	if mMem.PackedSize > uint64(len(concat)/20) {
+		t.Fatalf("PackBytes CDC: expected >95%% reduction, got %d / %d", mMem.PackedSize, len(concat))
+	}
+	restoredMem, err := UnpackBytes(packedMem, cbBytes, DefaultUnpackOptions())
+	if err != nil {
+		t.Fatalf("UnpackBytes CDC: %v", err)
+	}
+	if !bytes.Equal(restoredMem, concat) {
+		t.Fatal("UnpackBytes CDC: bit-exact mismatch")
+	}
+
+	// 3. PackStream + Unpack with CDC brain
+	streamCrom := filepath.Join(dir, "stream_cdc.crom")
+	if _, err := PackStream(bytes.NewReader(concat), streamCrom, brainV1, DefaultPackOptions()); err != nil {
+		t.Fatalf("PackStream CDC: %v", err)
+	}
+	streamOut := filepath.Join(dir, "stream_cdc.out")
+	if err := Unpack(streamCrom, streamOut, brainV1, DefaultUnpackOptions()); err != nil {
+		t.Fatalf("Unpack stream CDC: %v", err)
+	}
+	if got, _ := os.ReadFile(streamOut); !bytes.Equal(got, concat) {
+		t.Fatal("PackStream CDC: bit-exact mismatch")
+	}
+
+	// 4. Append-only update of CDC brain keeps v1 .crom files 100% compatible!
+	corpus2 := filepath.Join(dir, "corpus2")
+	os.MkdirAll(corpus2, 0755)
+	fileC := randomBytes(128 * 1024)
+	os.WriteFile(filepath.Join(corpus2, "c.bin"), fileC, 0644)
+
+	brainV2 := filepath.Join(dir, "cdc_v2.cromdb")
+	topts2 := trainer.DefaultTrainOptions()
+	topts2.InputDir = corpus2
+	topts2.OutputPath = brainV2
+	topts2.UpdatePath = brainV1
+	topts2.AppendOnly = true
+	topts2.ChunkSize = 0 // auto-inherit CodewordSize and CDC flag from brainV1
+	topts2.MaxCodewords = 8192
+	if _, err := trainer.Train(topts2); err != nil {
+		t.Fatalf("CDC append-only update failed: %v", err)
+	}
+
+	outRetro := filepath.Join(dir, "concat_retro.out")
+	if err := Unpack(filepath.Join(dir, "concat_explicit.crom"), outRetro, brainV2, DefaultUnpackOptions()); err != nil {
+		t.Fatalf("Unpack v1 CDC .crom with v2 append-only CDC brain failed: %v", err)
+	}
+	if got, _ := os.ReadFile(outRetro); !bytes.Equal(got, concat) {
+		t.Fatal("Retrocompatible CDC unpack mismatch")
+	}
+}

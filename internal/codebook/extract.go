@@ -1,6 +1,7 @@
 package codebook
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 )
@@ -31,12 +32,19 @@ func ReadPatterns(path string) ([][]byte, error) {
 		)
 	}
 
+	isCDC := header.IsCDC()
 	patterns := make([][]byte, 0, count)
 	for i := uint64(0); i < count; i++ {
 		start := offset + i*cwSize
-		end := start + cwSize
-		p := make([]byte, cwSize)
-		copy(p, data[start:end])
+		pLen := cwSize
+		if isCDC {
+			l := uint64(binary.LittleEndian.Uint16(data[HeaderSize+i*2 : HeaderSize+i*2+2]))
+			if l <= cwSize {
+				pLen = l
+			}
+		}
+		p := make([]byte, pLen)
+		copy(p, data[start:start+pLen])
 		patterns = append(patterns, p)
 	}
 

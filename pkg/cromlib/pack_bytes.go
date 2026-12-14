@@ -72,7 +72,9 @@ func PackBytes(input []byte, codebookData []byte, opts PackOptions) ([]byte, *Me
 
 	// 3. Chunk and encode the input, one Zstd frame per block
 	var fc chunker.Chunker = chunker.NewFixedChunker(chunkSize)
-	if chunkSize >= search.AlignedMinCodewordSize {
+	if cb.IsCDC() || opts.UseCDC {
+		fc = chunker.NewBoundedFastCDCChunker(chunkSize)
+	} else if chunkSize >= search.AlignedMinCodewordSize {
 		fc = search.NewAlignedChunker(cb)
 	}
 	var blocks [][]byte

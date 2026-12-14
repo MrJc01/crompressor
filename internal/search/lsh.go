@@ -51,7 +51,7 @@ func NewLSHSearcher(cb *codebook.Reader) *LSHSearcher {
 func (ls *LSHSearcher) buildIndex() {
 	count := ls.cb.CodewordCount()
 	for id := uint64(0); id < count; id++ {
-		pattern := ls.cb.LookupUnsafe(id)
+		pattern := ls.cb.LookupExact(id)
 		hash := computeLSH(pattern)
 		ls.buckets[hash] = append(ls.buckets[hash], id)
 		ls.exact[xxhash.Sum64(pattern)] = id
@@ -60,11 +60,14 @@ func (ls *LSHSearcher) buildIndex() {
 
 // FindExact returns the ID of the codeword that is byte-identical to chunk.
 func (ls *LSHSearcher) FindExact(chunk []byte) (uint64, bool) {
-	if ls.cb == nil || len(chunk) != int(ls.cb.CodewordSize()) {
+	if ls.cb == nil {
+		return 0, false
+	}
+	if !ls.cb.IsCDC() && len(chunk) != int(ls.cb.CodewordSize()) {
 		return 0, false
 	}
 	id, ok := ls.exact[xxhash.Sum64(chunk)]
-	if !ok || !bytes.Equal(ls.cb.LookupUnsafe(id), chunk) {
+	if !ok || !bytes.Equal(ls.cb.LookupExact(id), chunk) {
 		return 0, false
 	}
 	return id, true

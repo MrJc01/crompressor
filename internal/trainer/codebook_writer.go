@@ -23,8 +23,23 @@ func WriteCodebookOrdered(path string, patterns [][]byte, preserveOrder bool) er
 	if len(patterns) == 0 {
 		return fmt.Errorf("trainer: no patterns to write")
 	}
+	return WriteCodebookWithOptions(path, patterns, len(patterns[0]), preserveOrder, false)
+}
 
-	cwSize := len(patterns[0])
+// WriteCodebookWithOptions generates a .cromdb file with explicit slot size and
+// optional Content-Defined Chunking (FlagCDC) length table.
+func WriteCodebookWithOptions(path string, patterns [][]byte, slotSize int, preserveOrder bool, isCDC bool) error {
+	if len(patterns) == 0 {
+		return fmt.Errorf("trainer: no patterns to write")
+	}
+
+	cwSize := slotSize
+	if cwSize <= 0 {
+		cwSize = len(patterns[0])
+	}
+	if cwSize > 0xFFFF {
+		return fmt.Errorf("trainer: codeword slot size %d exceeds uint16 max", cwSize)
+	}
 
 	if !preserveOrder {
 		// Sort patterns by LSH bucket for spatial locality in mmap
@@ -33,12 +48,39 @@ func WriteCodebookOrdered(path string, patterns [][]byte, preserveOrder bool) er
 		})
 	}
 
-	// Compute build hash over all pattern data
+	// Validate pattern lengths and compute build hash over stored slot data
 	h := sha256.New()
-	for _, p := range patterns {
-		h.Write(p)
+	padBuf := make([]byte, cwSize)
+	for i, p := range patterns {
+		if len(p) > cwSize {
+			return fmt.Errorf("trainer: pattern %d length %d exceeds slot size %d", i, len(p), cwSize)
+		}
+		if len(p) == cwSize {
+			h.Write(p)
+		} else {
+			copy(padBuf, p)
+			for j := len(p); j < cwSize; j++ {
+				padBuf[j] = 0
+			}
+			h.Write(padBuf)
+		}
 	}
 	buildHash := h.Sum(nil)
+
+	dataOffset := uint64(codebook.HeaderSize)
+	var flags uint8
+	var lengthsTable []byte
+	if isCDC {
+		flags = codebook.FlagCDC
+		tableBytes := len(patterns) * 2
+		// 8-byte align DataOffset for clean mmap access
+		aligned := ((codebook.HeaderSize + tableBytes + 7) / 8) * 8
+		dataOffset = uint64(aligned)
+		lengthsTable = make([]byte, aligned-codebook.HeaderSize)
+		for i, p := range patterns {
+			binary.LittleEndian.PutUint16(lengthsTable[i*2:i*2+2], uint16(len(p)))
+		}
+	}
 
 	// Build header
 	header := make([]byte, codebook.HeaderSize)
@@ -46,8 +88,9 @@ func WriteCodebookOrdered(path string, patterns [][]byte, preserveOrder bool) er
 	binary.LittleEndian.PutUint16(header[6:8], codebook.Version1)
 	binary.LittleEndian.PutUint16(header[8:10], uint16(cwSize))
 	binary.LittleEndian.PutUint64(header[10:18], uint64(len(patterns)))
-	binary.LittleEndian.PutUint64(header[18:26], codebook.HeaderSize)
+	binary.LittleEndian.PutUint64(header[18:26], dataOffset)
 	copy(header[26:58], buildHash[:32])
+	header[58] = flags
 
 	f, err := os.Create(path)
 	if err != nil {
@@ -59,9 +102,25 @@ func WriteCodebookOrdered(path string, patterns [][]byte, preserveOrder bool) er
 		return err
 	}
 
-	for _, p := range patterns {
-		if _, err := f.Write(p); err != nil {
+	if len(lengthsTable) > 0 {
+		if _, err := f.Write(lengthsTable); err != nil {
 			return err
+		}
+	}
+
+	for _, p := range patterns {
+		if len(p) == cwSize {
+			if _, err := f.Write(p); err != nil {
+				return err
+			}
+		} else {
+			copy(padBuf, p)
+			for j := len(p); j < cwSize; j++ {
+				padBuf[j] = 0
+			}
+			if _, err := f.Write(padBuf); err != nil {
+				return err
+			}
 		}
 	}
 

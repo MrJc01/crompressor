@@ -35,6 +35,11 @@ func (r *Reader) BuildHash() [BuildHashSize]byte {
 	return r.header.BuildHash
 }
 
+// IsCDC reports whether this codebook contains Content-Defined Chunking patterns.
+func (r *Reader) IsCDC() bool {
+	return r.header.IsCDC()
+}
+
 // Dictionary returns up to maxDictionarySize bytes of codeword data for use as a
 // zstd compression dictionary.
 //

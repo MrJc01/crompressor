@@ -24,6 +24,10 @@ const (
 
 	// BuildHashSize is the size of the SHA-256 build hash.
 	BuildHashSize = 32
+
+	// FlagCDC indicates the codebook stores variable-length CDC patterns inside
+	// fixed CodewordSize slots, with a uint16 LE length table at [HeaderSize : HeaderSize+CodewordCount*2].
+	FlagCDC uint8 = 1 << 0
 )
 
 // Header represents the parsed header of a .cromdb file.
@@ -37,7 +41,8 @@ const (
 //	10      8      CodewordCount (uint64 LE)
 //	18      8      DataOffset (uint64 LE) — where codeword data begins
 //	26      32     BuildHash (SHA-256 of codeword data)
-//	58      454    Reserved (zero-padded)
+//	58      1      Flags (uint8: bit 0 = FlagCDC)
+//	59      453    Reserved (zero-padded)
 type Header struct {
 	Magic         [MagicSize]byte
 	Version       uint16
@@ -45,6 +50,12 @@ type Header struct {
 	CodewordCount uint64
 	DataOffset    uint64
 	BuildHash     [BuildHashSize]byte
+	Flags         uint8
+}
+
+// IsCDC reports whether the codebook was trained with Content-Defined Chunking.
+func (h *Header) IsCDC() bool {
+	return (h.Flags & FlagCDC) != 0
 }
 
 // ParseHeader reads and validates a Header from a byte slice (must be >= HeaderSize).
@@ -85,6 +96,15 @@ func ParseHeader(data []byte) (*Header, error) {
 	// Build Hash
 	copy(h.BuildHash[:], data[26:58])
 
+	// Flags
+	h.Flags = data[58]
+	if h.IsCDC() {
+		minDataOffset := uint64(HeaderSize) + h.CodewordCount*2
+		if h.DataOffset < minDataOffset {
+			return nil, fmt.Errorf("codebook: CDC data offset %d too small for %d length entries (need >= %d)", h.DataOffset, h.CodewordCount, minDataOffset)
+		}
+	}
+
 	return h, nil
 }
 
@@ -98,7 +118,8 @@ func (h *Header) Serialize() []byte {
 	binary.LittleEndian.PutUint64(buf[10:18], h.CodewordCount)
 	binary.LittleEndian.PutUint64(buf[18:26], h.DataOffset)
 	copy(buf[26:58], h.BuildHash[:])
-	// Remaining bytes 58..511 are zero (reserved).
+	buf[58] = h.Flags
+	// Remaining bytes 59..511 are zero (reserved).
 
 	return buf
 }

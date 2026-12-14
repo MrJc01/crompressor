@@ -155,8 +155,11 @@ func Pack(inputPath, outputPath, codebookPath string, opts PackOptions) (m *Metr
 		}()
 	}
 
-	// Chunks must have the size of the codewords to match them exactly.
-	if len(cbs) > 0 && !opts.UseCDC && !opts.UseACAC {
+	// Match chunker mode and slot sizing to the codebook.
+	if len(cbs) > 0 && !opts.UseACAC {
+		if cbs[0].IsCDC() {
+			opts.UseCDC = true
+		}
 		opts.ChunkSize = int(cbs[0].CodewordSize())
 	}
 
@@ -205,7 +208,7 @@ func Pack(inputPath, outputPath, codebookPath string, opts PackOptions) (m *Metr
 	}
 	// With large codewords, whatever is not identical goes as a literal: compressing
 	// it against the brain dictionary beats XOR against a single pattern.
-	literalIfNotExact := opts.ChunkSize >= search.AlignedMinCodewordSize && !opts.UseCDC && !opts.UseACAC
+	literalIfNotExact := opts.ChunkSize >= search.AlignedMinCodewordSize && !opts.UseACAC
 
 	if len(cbs) > 0 {
 		cbHashFull := cbs[0].BuildHash()
@@ -325,7 +328,11 @@ func Pack(inputPath, outputPath, codebookPath string, opts PackOptions) (m *Metr
 		fileType := semantic.DetectHeuristicExtension(startBytes)
 		fc = semantic.NewContextualChunker(fileType, opts.ChunkSize*8) // allow longer max size for context chunker
 	} else if opts.UseCDC {
-		fc = chunker.NewFastCDCChunker(opts.ChunkSize)
+		if len(cbs) > 0 {
+			fc = chunker.NewBoundedFastCDCChunker(opts.ChunkSize)
+		} else {
+			fc = chunker.NewFastCDCChunker(opts.ChunkSize)
+		}
 	} else if len(cbs) > 0 && opts.ChunkSize >= search.AlignedMinCodewordSize {
 		fc = search.NewAlignedChunker(cbs[0])
 	} else {

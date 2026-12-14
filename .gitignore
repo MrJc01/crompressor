@@ -6,6 +6,7 @@
 /basic_usage
 *.exe
 *.wasm
+examples/www/wasm_exec.js
 
 # Go
 vendor/

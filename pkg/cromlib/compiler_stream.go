@@ -47,14 +47,20 @@ func PackStream(in io.Reader, outPath string, codebookPath string, opts PackOpti
 	}
 	if cb == nil {
 		chunkSize = noBrainChunkSize
-	} else if !opts.UseCDC && !opts.UseACAC {
-		// Chunks must have the size of the codewords to match them exactly.
+	} else if !opts.UseACAC {
+		if cb.IsCDC() {
+			opts.UseCDC = true
+		}
 		chunkSize = int(cb.CodewordSize())
 	}
 	if opts.UseACAC {
 		fc = chunker.NewSemanticChunker(opts.ACACDelimiter, chunkSize*8)
 	} else if opts.UseCDC {
-		fc = chunker.NewFastCDCChunker(chunkSize)
+		if cb != nil {
+			fc = chunker.NewBoundedFastCDCChunker(chunkSize)
+		} else {
+			fc = chunker.NewFastCDCChunker(chunkSize)
+		}
 	} else if cb != nil && chunkSize >= search.AlignedMinCodewordSize {
 		fc = search.NewAlignedChunker(cb)
 	} else {

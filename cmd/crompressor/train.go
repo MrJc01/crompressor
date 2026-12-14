@@ -11,7 +11,7 @@ import (
 func trainCmd() *cobra.Command {
 	var inputDir, outputPath, updatePath, basePath string
 	var maxCodewords, concurrency, chunkSize int
-	var augmentTrain, useBPE, appendOnly bool
+	var augmentTrain, useBPE, appendOnly, useCDC bool
 
 	cmd := &cobra.Command{
 		Use:   "train",
@@ -42,6 +42,9 @@ func trainCmd() *cobra.Command {
 			if useBPE {
 				fmt.Printf("║  Engine:    %-29s ║\n", "BPE (Neural Tokenizer)")
 			}
+			if useCDC {
+				fmt.Printf("║  Chunking:  %-29s ║\n", "FastCDC (Content-Defined)")
+			}
 			fmt.Println("╚═══════════════════════════════════════════╝")
 
 			bar := progressbar.DefaultBytes(-1, "Extracting Patterns")
@@ -57,12 +60,15 @@ func trainCmd() *cobra.Command {
 			}
 			if chunkSize > 0 {
 				opts.ChunkSize = chunkSize
+			} else if updatePath != "" {
+				opts.ChunkSize = 0 // inherit CodewordSize from the existing codebook
 			}
 			opts.UpdatePath = updatePath
 			opts.AppendOnly = appendOnly
 			opts.BasePath = basePath
 			opts.DataAugmentation = augmentTrain
 			opts.UseBPE = useBPE
+			opts.UseCDC = useCDC
 			opts.OnProgress = func(n int) {
 				bar.Add(n)
 			}
@@ -96,6 +102,7 @@ func trainCmd() *cobra.Command {
 	cmd.Flags().StringVar(&basePath, "base", "", "Base .cromdb for transfer learning")
 	cmd.Flags().BoolVar(&augmentTrain, "augment", false, "Apply stochastic bit-shift augmentation")
 	cmd.Flags().BoolVar(&useBPE, "use-bpe", false, "Use BPE tokenizer engine instead of raw frequency")
+	cmd.Flags().BoolVar(&useCDC, "cdc", false, "Use bounded FastCDC Content-Defined Chunking (matches pack --cdc on shifted/concatenated files)")
 
 	return cmd
 }

@@ -40,6 +40,36 @@ func NewFastCDCChunker(targetSize int) *FastCDCChunker {
 	}
 }
 
+// NewBoundedFastCDCChunker returns a FastCDC chunker whose chunks never exceed
+// maxSize bytes, matching a codebook's fixed slot stride so every emitted CDC
+// chunk can be stored intact in .cromdb and matched verbatim on pack.
+func NewBoundedFastCDCChunker(maxSize int) *FastCDCChunker {
+	if maxSize <= 0 {
+		maxSize = DefaultChunkSize
+	}
+	minSize := maxSize / 4
+	if minSize < 1 {
+		minSize = 1
+	}
+	// Choose the largest power of two <= maxSize/2 so most chunks terminate
+	// on natural content-defined boundaries well before hitting maxSize.
+	target := 1
+	for target*2 <= maxSize/2 {
+		target *= 2
+	}
+	if target < 16 && maxSize >= 32 {
+		target = 16
+	}
+	mask := uint64(target) - 1
+
+	return &FastCDCChunker{
+		targetSize: target,
+		minSize:    minSize,
+		maxSize:    maxSize,
+		mask:       mask,
+	}
+}
+
 func (c *FastCDCChunker) Split(data []byte) []Chunk {
 	if len(data) == 0 {
 		return nil
