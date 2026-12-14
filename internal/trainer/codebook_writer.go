@@ -13,16 +13,25 @@ import (
 // WriteCodebook generates a .cromdb file from the selected patterns.
 // Patterns are sorted by LSH bucket for optimal mmap locality during search.
 func WriteCodebook(path string, patterns [][]byte) error {
+	return WriteCodebookOrdered(path, patterns, false)
+}
+
+// WriteCodebookOrdered generates a .cromdb file from the selected patterns.
+// When preserveOrder is true (used by --append-only), existing pattern indices
+// are kept verbatim instead of being re-sorted by LSH bucket.
+func WriteCodebookOrdered(path string, patterns [][]byte, preserveOrder bool) error {
 	if len(patterns) == 0 {
 		return fmt.Errorf("trainer: no patterns to write")
 	}
 
 	cwSize := len(patterns[0])
 
-	// Sort patterns by LSH bucket for spatial locality in mmap
-	sort.SliceStable(patterns, func(i, j int) bool {
-		return computeLSHBucket(patterns[i]) < computeLSHBucket(patterns[j])
-	})
+	if !preserveOrder {
+		// Sort patterns by LSH bucket for spatial locality in mmap
+		sort.SliceStable(patterns, func(i, j int) bool {
+			return computeLSHBucket(patterns[i]) < computeLSHBucket(patterns[j])
+		})
+	}
 
 	// Compute build hash over all pattern data
 	h := sha256.New()

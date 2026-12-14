@@ -26,9 +26,11 @@ type TrainOptions struct {
 	UseBPE           bool // Uses Byte-Pair Encoding abstraction instead of raw frequencies
 
 	// UpdatePath: path to an existing .cromdb to update incrementally.
-	// Existing patterns are seeded into the frequency table with a high
-	// initial count so they survive unless new data provides better alternatives.
+	// By default, existing patterns are seeded with a high initial count and
+	// rebalanced into a new generation. Set AppendOnly to preserve existing
+	// IDs 0..N-1 in place so older .crom files remain valid.
 	UpdatePath string
+	AppendOnly bool
 
 	// BasePath: path to a base .cromdb for transfer learning.
 	// Base patterns are used as initial elite seeds. New patterns from
@@ -234,18 +236,50 @@ func Train(opts TrainOptions) (*TrainResult, error) {
 				return nil, fmt.Errorf("trainer: load update codebook: %w", err)
 			}
 
-			for _, p := range existingPatterns {
-				if len(p) == opts.ChunkSize {
-					ft.RecordWithCount(p, 100)
-					mergedPatterns++
+			if opts.AppendOnly {
+				// Append-only mode: keep existing patterns at their exact IDs 0..N-1
+				// so previously packed .crom files remain 100% compatible.
+				seen := make(map[uint64]bool, len(existingPatterns))
+				selected = make([][]byte, 0, max(len(existingPatterns), opts.MaxCodewords))
+				for _, p := range existingPatterns {
+					if len(p) == opts.ChunkSize {
+						selected = append(selected, p)
+						seen[hashPattern(p)] = true
+						mergedPatterns++
+					}
 				}
-			}
+				newElite, err := elite()
+				if err != nil {
+					return nil, err
+				}
+				for _, p := range newElite {
+					if len(selected) >= opts.MaxCodewords && opts.MaxCodewords > len(existingPatterns) {
+						break
+					}
+					if opts.MaxCodewords <= len(existingPatterns) {
+						break
+					}
+					h := hashPattern(p)
+					if !seen[h] {
+						seen[h] = true
+						selected = append(selected, p)
+					}
+				}
+				replacedSlots = 0
+			} else {
+				for _, p := range existingPatterns {
+					if len(p) == opts.ChunkSize {
+						ft.RecordWithCount(p, 100)
+						mergedPatterns++
+					}
+				}
 
-			// Now select the best of old + new combined
-			if selected, err = elite(); err != nil {
-				return nil, err
+				// Now select the best of old + new combined
+				if selected, err = elite(); err != nil {
+					return nil, err
+				}
+				replacedSlots = mergedPatterns - countOverlap(existingPatterns, selected)
 			}
-			replacedSlots = mergedPatterns - countOverlap(existingPatterns, selected)
 
 		} else if opts.BasePath != "" {
 			// --- TRANSFER LEARNING ---
@@ -275,7 +309,7 @@ func Train(opts TrainOptions) (*TrainResult, error) {
 	}
 
 	// Phase 4: Write codebook
-	if err := WriteCodebook(opts.OutputPath, selected); err != nil {
+	if err := WriteCodebookOrdered(opts.OutputPath, selected, opts.AppendOnly); err != nil {
 		return nil, err
 	}
 

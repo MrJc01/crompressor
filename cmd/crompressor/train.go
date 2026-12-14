@@ -11,7 +11,7 @@ import (
 func trainCmd() *cobra.Command {
 	var inputDir, outputPath, updatePath, basePath string
 	var maxCodewords, concurrency, chunkSize int
-	var augmentTrain, useBPE bool
+	var augmentTrain, useBPE, appendOnly bool
 
 	cmd := &cobra.Command{
 		Use:   "train",
@@ -29,7 +29,11 @@ func trainCmd() *cobra.Command {
 			fmt.Printf("║  Output:    %-29s ║\n", outputPath)
 			fmt.Printf("║  Target:    %-29d ║\n", maxCodewords)
 			if updatePath != "" {
-				fmt.Printf("║  Mode:      %-29s ║\n", "Incremental Update")
+				if appendOnly {
+					fmt.Printf("║  Mode:      %-29s ║\n", "Update (Append-Only)")
+				} else {
+					fmt.Printf("║  Mode:      %-29s ║\n", "Incremental Update")
+				}
 			} else if basePath != "" {
 				fmt.Printf("║  Mode:      %-29s ║\n", "Transfer Learning")
 			} else {
@@ -55,6 +59,7 @@ func trainCmd() *cobra.Command {
 				opts.ChunkSize = chunkSize
 			}
 			opts.UpdatePath = updatePath
+			opts.AppendOnly = appendOnly
 			opts.BasePath = basePath
 			opts.DataAugmentation = augmentTrain
 			opts.UseBPE = useBPE
@@ -87,6 +92,7 @@ func trainCmd() *cobra.Command {
 	cmd.Flags().IntVarP(&chunkSize, "chunk-size", "k", 0, "Base chunk size (0 = auto)")
 	cmd.Flags().IntVar(&concurrency, "concurrency", 4, "Number of parallel goroutines")
 	cmd.Flags().StringVar(&updatePath, "update", "", "Existing .cromdb for incremental update")
+	cmd.Flags().BoolVar(&appendOnly, "append-only", false, "With --update: keep existing IDs 0..N-1 intact and append new patterns (preserves old .crom compatibility)")
 	cmd.Flags().StringVar(&basePath, "base", "", "Base .cromdb for transfer learning")
 	cmd.Flags().BoolVar(&augmentTrain, "augment", false, "Apply stochastic bit-shift augmentation")
 	cmd.Flags().BoolVar(&useBPE, "use-bpe", false, "Use BPE tokenizer engine instead of raw frequency")

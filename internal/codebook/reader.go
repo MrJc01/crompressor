@@ -35,13 +35,39 @@ func (r *Reader) BuildHash() [BuildHashSize]byte {
 	return r.header.BuildHash
 }
 
-// Dictionary returns the codeword data, for use as a compression dictionary.
+// Dictionary returns up to maxDictionarySize bytes of codeword data for use as a
+// zstd compression dictionary.
+//
+// Codewords 0..min(total, maxEntries)-1 are placed in reverse ID order so that
+// appending new codewords via `train --update --append-only` never invalidates
+// zstd back-references (whether the codebook is smaller or larger than 32 MiB).
 func (r *Reader) Dictionary() []byte {
 	data := r.data[r.header.DataOffset:]
-	if len(data) > maxDictionarySize {
-		data = data[len(data)-maxDictionarySize:]
+	cwSize := int(r.header.CodewordSize)
+	total := int(r.header.CodewordCount)
+	if cwSize <= 0 || total <= 0 {
+		if len(data) > maxDictionarySize {
+			return data[len(data)-maxDictionarySize:]
+		}
+		return data
 	}
-	return data
+	maxEntries := maxDictionarySize / cwSize
+	if maxEntries <= 0 {
+		if len(data) > maxDictionarySize {
+			return data[len(data)-maxDictionarySize:]
+		}
+		return data
+	}
+	count := total
+	if count > maxEntries {
+		count = maxEntries
+	}
+	dict := make([]byte, count*cwSize)
+	for i := 0; i < count; i++ {
+		id := uint64(count - 1 - i)
+		copy(dict[i*cwSize:(i+1)*cwSize], r.LookupUnsafe(id))
+	}
+	return dict
 }
 
 // maxDictionarySize matches the compression window, beyond which a dictionary is unreachable.
