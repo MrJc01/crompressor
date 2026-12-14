@@ -2,208 +2,301 @@ package cromlib
 
 import (
 	"bytes"
-	"sort"
 	"fmt"
 	"io"
 	"os"
 	"time"
 
 	"github.com/MrJc01/crompressor/internal/codebook"
+	"github.com/MrJc01/crompressor/internal/crypto"
 	"github.com/MrJc01/crompressor/internal/delta"
+	"github.com/MrJc01/crompressor/internal/fractal"
 	"github.com/MrJc01/crompressor/internal/remote"
 	"github.com/MrJc01/crompressor/pkg/format"
 )
 
-// Grep scans the .crom file for the target string in O(1) decompression time
-// by only looking up semantic Codebook IDs, then conditionally materializes
-// the first 20 matching chunks for display.
+// GrepOptions configures full search inside a .crom file.
+type GrepOptions struct {
+	EncryptionKey string
+	KDF           string
+	MaxDisplay    int // Max matches to print snippets for (default 20)
+	Quiet         bool
+}
+
+// GrepMatch describes a single occurrence of the target query inside a .crom file.
+type GrepMatch struct {
+	Offset  uint64 // Exact byte offset in the original uncompressed stream
+	Snippet string // Context around the match
+}
+
+// Grep scans a .crom file for target across codebook references, literals, and
+// chunk/block boundaries, printing results to stdout.
 func Grep(target string, inputPath string, codebookPath string) error {
+	_, err := GrepWithOptions(target, inputPath, codebookPath, GrepOptions{MaxDisplay: 20})
+	return err
+}
+
+// GrepWithOptions performs a complete streaming search over a .crom file (codebook
+// chunks, literal chunks, passthrough files, encrypted files, and matches split across
+// chunk/block boundaries) in O(block) memory and returns every match offset.
+func GrepWithOptions(target string, inputPath string, codebookPath string, opts GrepOptions) ([]GrepMatch, error) {
 	start := time.Now()
-
-	// 1. Load Codebook
-	cb, err := codebook.Open(codebookPath)
-	if err != nil {
-		return fmt.Errorf("grep: falha ao abrir codebook: %w", err)
+	if target == "" {
+		return nil, fmt.Errorf("grep: target query cannot be empty")
 	}
-	defer cb.Close()
+	if opts.MaxDisplay <= 0 {
+		opts.MaxDisplay = 20
+	}
 
-	// 2. Map matching IDs
-	matchedIDs := make(map[uint64]bool)
-	targetBytes := []byte(target)
-	count := cb.CodewordCount()
-	for i := uint64(0); i < count; i++ {
-		pattern, err := cb.Lookup(i)
-		if err == nil && bytes.Contains(pattern, targetBytes) {
-			matchedIDs[i] = true
+	var cb *codebook.Reader
+	var brainHashPtr *[32]byte
+	if codebookPath != "" {
+		var err error
+		cb, err = codebook.Open(codebookPath)
+		if err != nil {
+			return nil, fmt.Errorf("grep: falha ao abrir codebook: %w", err)
 		}
+		defer cb.Close()
+		bh := cb.BuildHash()
+		brainHashPtr = &bh
 	}
 
-	if len(matchedIDs) == 0 {
-		fmt.Printf("⚠ Grep Neural: A string '%s' não formou nenhum Token BPE no Cérebro.\n", target)
-		fmt.Printf("Isso significa que ela pode estar fatiada entre chunks ou é um literal raro não padronizado.\n")
-	} else {
-		fmt.Printf("🧠 Cérebro detectou %d Super-Tokens que contêm '%s'.\n", len(matchedIDs), target)
-	}
-
-	// 3. Open Crom File and read headers
-	var file io.ReaderAt
-	var fileCloser io.Closer
-	var fileSize int64
-
+	var r io.Reader
+	var closer io.Closer
 	isCloud := len(inputPath) > 7 && (inputPath[:7] == "http://" || inputPath[:8] == "https://")
-
 	if isCloud {
 		cr, err := remote.NewCloudReader(inputPath)
 		if err != nil {
-			return fmt.Errorf("grep remote: %w", err)
+			return nil, fmt.Errorf("grep remote: %w", err)
 		}
-		file = cr
-		fileSize = cr.Size()
-		fileCloser = io.NopCloser(nil)
+		r = cr
+		closer = io.NopCloser(nil)
 	} else {
-		localFile, err := os.Open(inputPath)
+		f, err := os.Open(inputPath)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		info, err := localFile.Stat()
-		if err != nil {
-			localFile.Close()
-			return err
-		}
-		file = localFile
-		fileSize = info.Size()
-		fileCloser = localFile
+		r = f
+		closer = f
 	}
-	defer fileCloser.Close()
+	defer closer.Close()
 
-	_ = fileSize
-
-	readerInterface, ok := file.(io.Reader)
-	if !ok {
-		return fmt.Errorf("grep: file interface does not implement io.Reader")
-	}
-
-	reader := format.NewReader(readerInterface)
-	// We read metadata via the internal offset sequence of CloudReader or localFile.
-	header, blockTable, entries, err := reader.ReadMetadata("")
+	reader := format.NewReader(r)
+	header, blockTable, entries, rStream, err := reader.ReadStreamWithKDF(opts.EncryptionKey, opts.KDF, brainHashPtr)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("grep: parse format: %w", err)
 	}
 
-	if header.IsPassthrough {
-		return fmt.Errorf("grep não suportado em arquivos passthrough (sem chunks semânticos)")
+	// Open embedded brain if present and no external codebook was provided.
+	if cb == nil && header.MicroDictSize > 0 {
+		cb, err = codebook.OpenForFile(header.MicroDictSize, header.MicroDictionaryData, header.IsEncrypted, header.Salt[:], codebookPath, opts.EncryptionKey)
+		if err != nil {
+			return nil, fmt.Errorf("grep: open embedded codebook: %w", err)
+		}
+		defer cb.Close()
 	}
 
-	// Calculate absolute offsets for physical blocks inside the .crom file (exactly like VFS does)
-	tableSize := int(header.ChunkCount) * int(format.GetEntrySize(header.Version))
-	hSize := format.HeaderSizeV2
-	if header.Version == format.Version4 { hSize = format.HeaderSizeV4 }
-	if header.Version == format.Version5 { hSize = format.HeaderSizeV5 }
-	if header.Version == format.Version6 || header.Version == format.Version7 { hSize = format.HeaderSizeV6 }
-	if header.Version >= format.Version8 { hSize = format.HeaderSizeV8 + int(header.MicroDictSize) }
-
-	if header.TableBytes > 0 {
-		tableSize = int(header.TableBytes)
-	}
-	baseOffset := int64(hSize + len(blockTable)*4 + tableSize)
-	blockOffsets := make([]int64, len(blockTable))
-	currentPhysical := baseOffset
-	for i, size := range blockTable {
-		blockOffsets[i] = currentPhysical
-		currentPhysical += int64(size)
+	var derivedKey []byte
+	if header.IsEncrypted {
+		var secret []byte
+		if header.BrainEncrypted {
+			if brainHashPtr == nil {
+				return nil, fmt.Errorf("grep: file is brain-encrypted; provide --codebook")
+			}
+			secret = crypto.CombineBrainSecret(*brainHashPtr, opts.EncryptionKey)
+		} else {
+			secret = []byte(opts.EncryptionKey)
+		}
+		derivedKey, err = crypto.DeriveKeyForMode(secret, header.Salt[:], header.KDFMode, opts.KDF)
+		if err != nil {
+			return nil, fmt.Errorf("grep: derive key: %w", err)
+		}
 	}
 
-	// 4. Scan ChunkTable (O(1) payload decompression!)
-	fmt.Printf("\n🔍 Varrendo Matrix de Chunks (%d referências verticais)...\n", header.ChunkCount)
-	matchCount := 0
-	blockStarts := format.BlockStarts(entries)
+	targetBytes := []byte(target)
+	overlapLen := len(targetBytes) - 1
+	var tail []byte
+	var streamPos uint64
+	var matches []GrepMatch
 
-	// Cache de blocos descompactados SOB DEMANDA
-	blockCache := make(map[uint32][]byte)
+	// scanChunk scans data seamlessly across chunk/block boundaries using a tail overlap.
+	scanChunk := func(data []byte) {
+		if len(data) == 0 {
+			return
+		}
+		var window []byte
+		windowStart := streamPos
+		if len(tail) > 0 {
+			window = make([]byte, len(tail)+len(data))
+			copy(window, tail)
+			copy(window[len(tail):], data)
+			windowStart = streamPos - uint64(len(tail))
+		} else {
+			window = data
+		}
 
-	var approxOffset uint64
-	for i, entry := range entries {
-		cleanID := entry.CodebookID & 0x0FFFFFFFFFFFFFFF
-		if matchedIDs[cleanID] {
-			matchCount++
-			fmt.Printf("  -> [Match #%d] Index %d (Offset %d)\n", matchCount, i, approxOffset)
+		searchFrom := 0
+		for searchFrom <= len(window)-len(targetBytes) {
+			idx := bytes.Index(window[searchFrom:], targetBytes)
+			if idx < 0 {
+				break
+			}
+			pos := searchFrom + idx
+			absOffset := windowStart + uint64(pos)
 
-			// Conditional Materialization
-			if matchCount <= 20 {
-				blockIdx := uint32(sort.SearchInts(blockStarts, i+1) - 1)
-				
-				// Lazy Load Block ONLY if it is not cached
-				pool, cached := blockCache[blockIdx]
-				if !cached && blockIdx < uint32(len(blockTable)) {
-					blockSize := blockTable[blockIdx]
-					fileOff := blockOffsets[blockIdx]
-					
-					buf := make([]byte, blockSize)
-					if _, err := file.ReadAt(buf, fileOff); err == nil || err == io.EOF {
-						var dict []byte
-						if header.UsesBrainDict {
-							dict = cb.Dictionary()
-						}
-						if decompressed, err := delta.DecompressPoolDict(buf, dict); err == nil {
-							pool = decompressed
-							blockCache[blockIdx] = pool
-						}
+			// Avoid duplicating a match that started completely inside the previous tail.
+			if len(tail) == 0 || pos+len(targetBytes) > len(tail) {
+				snipStart := pos - 24
+				if snipStart < 0 {
+					snipStart = 0
+				}
+				snipEnd := pos + len(targetBytes) + 24
+				if snipEnd > len(window) {
+					snipEnd = len(window)
+				}
+				snip := bytes.ReplaceAll(window[snipStart:snipEnd], []byte("\n"), []byte(" "))
+				snip = bytes.ReplaceAll(snip, []byte("\r"), []byte(" "))
+				m := GrepMatch{
+					Offset:  absOffset,
+					Snippet: string(snip),
+				}
+				matches = append(matches, m)
+				if !opts.Quiet {
+					if len(matches) <= opts.MaxDisplay {
+						fmt.Printf("  -> [Match #%d] Offset %d | ...%s...\n", len(matches), m.Offset, m.Snippet)
+					} else if len(matches) == opts.MaxDisplay+1 {
+						fmt.Printf("  ... (exibição limitada aos primeiros %d resultados)\n", opts.MaxDisplay)
 					}
 				}
+			}
+			searchFrom = pos + 1
+		}
 
-				if pool != nil {
-					blockStartChunkIdx := int64(blockStarts[blockIdx])
-					blockStartGlobalOffset := entries[blockStartChunkIdx].DeltaOffset
-					localOffset := entry.DeltaOffset - blockStartGlobalOffset
-
-					endLocal := localOffset + uint64(entry.DeltaSize)
-					if endLocal <= uint64(len(pool)) {
-						res := pool[localOffset:endLocal]
-						var chunk []byte
-
-						if entry.CodebookID == format.LiteralCodebookID {
-							chunk = res
-						} else {
-							isPatch := (entry.CodebookID & format.FlagIsPatch) != 0
-							pattern, err := cb.Lookup(cleanID)
-							if err == nil {
-								// Truncate usable pattern exactly like unpacker
-								usable := pattern
-								if uint32(len(usable)) > entry.OriginalSize {
-									usable = usable[:entry.OriginalSize]
-								}
-								if isPatch {
-									chunk, _ = delta.ApplyPatch(usable, res)
-								} else {
-									if uint32(len(res)) > entry.OriginalSize {
-										res = res[:entry.OriginalSize]
-									}
-									chunk = delta.Apply(usable, res)
-								}
-							}
-						}
-
-						// Truncate final reconstruct
-						if uint32(len(chunk)) > entry.OriginalSize {
-							chunk = chunk[:entry.OriginalSize]
-						}
-
-						if len(chunk) > 0 {
-							cleanBuf := bytes.ReplaceAll(chunk, []byte("\n"), []byte(" "))
-							fmt.Printf("     | Content: %s\n", string(cleanBuf))
-						}
-					}
-				}
-			} else if matchCount == 21 {
-				fmt.Printf("     | ... (Materialização dos próximos omitida para evitar poluição)\n")
+		streamPos += uint64(len(data))
+		if overlapLen > 0 {
+			if len(window) >= overlapLen {
+				tail = append(tail[:0], window[len(window)-overlapLen:]...)
+			} else {
+				tail = append(tail[:0], window...)
 			}
 		}
-		approxOffset += uint64(entry.OriginalSize)
 	}
 
-	fmt.Printf("\n✔ Grep Neural (Zero-Payload) concluído em %v.\n", time.Since(start))
-	fmt.Printf("  Blocos do cérebro com o texto: %d\n", matchCount)
-	fmt.Printf("  ⚠ Resultado parcial: só vê texto inteiro em uma entrada do cérebro. Literais e texto\n")
-	fmt.Printf("    dividido entre blocos não entram. Para busca completa, use mount ou unpack.\n")
-	return nil
+	// Case 1: Passthrough file
+	if header.IsPassthrough || header.ChunkCount == 0 {
+		var src io.Reader = rStream
+		if header.IsEncrypted {
+			pr, pw := io.Pipe()
+			go func() {
+				pw.CloseWithError(crypto.DecryptStream(derivedKey, rStream, pw))
+			}()
+			src = pr
+		}
+		buf := make([]byte, 256*1024)
+		for {
+			n, readErr := src.Read(buf)
+			if n > 0 {
+				scanChunk(buf[:n])
+			}
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				return nil, fmt.Errorf("grep: read passthrough: %w", readErr)
+			}
+		}
+	} else {
+		// Case 2: Chunked V2+ stream
+		var brainDict []byte
+		if header.UsesBrainDict && cb != nil {
+			brainDict = cb.Dictionary()
+		}
+		blockStarts := format.BlockStarts(entries)
+		if len(blockStarts) != len(blockTable) {
+			return nil, fmt.Errorf("grep: chunk table describes %d blocks, block table has %d", len(blockStarts), len(blockTable))
+		}
+
+		for bIdx, compSize := range blockTable {
+			first, end := format.BlockRange(blockStarts, bIdx, len(entries))
+
+			var pool []byte
+			if compSize > 0 {
+				compBlock := make([]byte, compSize)
+				if _, err := io.ReadFull(rStream, compBlock); err != nil {
+					return nil, fmt.Errorf("grep: read block %d: %w", bIdx, err)
+				}
+				if header.IsEncrypted {
+					dec, err := crypto.Decrypt(derivedKey, compBlock)
+					if err != nil {
+						return nil, fmt.Errorf("grep: decrypt block %d: %w", bIdx, err)
+					}
+					compBlock = dec
+				}
+				pool, err = delta.DecompressPoolDict(compBlock, brainDict)
+				if err != nil {
+					return nil, fmt.Errorf("grep: decompress block %d: %w", bIdx, err)
+				}
+			}
+
+			blockStartOffset := entries[first].DeltaOffset
+			for i := first; i < end; i++ {
+				e := entries[i]
+				var chunk []byte
+				if e.CodebookID == format.LiteralCodebookID || e.CodebookIndex == format.LiteralCodebookIndex {
+					loc := e.DeltaOffset - blockStartOffset
+					endLoc := loc + uint64(e.DeltaSize)
+					if endLoc <= uint64(len(pool)) {
+						chunk = pool[loc:endLoc]
+					}
+				} else if e.CodebookIndex == format.FractalCodebookIndex {
+					chunk = fractal.GeneratePolynomial(int64(e.CodebookID), int(e.OriginalSize))
+				} else {
+					if cb == nil {
+						return nil, fmt.Errorf("grep: chunk %d references codebook ID %d but no codebook was provided", i, e.CodebookID)
+					}
+					isPatch := (e.CodebookID & format.FlagIsPatch) != 0
+					cleanID := e.CodebookID &^ format.FlagIsPatch
+					pattern, err := cb.Lookup(cleanID)
+					if err != nil {
+						return nil, fmt.Errorf("grep: codebook lookup %d: %w", cleanID, err)
+					}
+					usable := pattern
+					if uint32(len(usable)) > e.OriginalSize {
+						usable = usable[:e.OriginalSize]
+					}
+					if e.DeltaSize == 0 {
+						chunk = usable
+					} else {
+						loc := e.DeltaOffset - blockStartOffset
+						endLoc := loc + uint64(e.DeltaSize)
+						if endLoc > uint64(len(pool)) {
+							return nil, fmt.Errorf("grep: delta out of bounds in block %d", bIdx)
+						}
+						res := pool[loc:endLoc]
+						if isPatch {
+							chunk, err = delta.ApplyPatch(usable, res)
+							if err != nil {
+								return nil, fmt.Errorf("grep: apply patch chunk %d: %w", i, err)
+							}
+						} else {
+							if uint32(len(res)) > e.OriginalSize {
+								res = res[:e.OriginalSize]
+							}
+							chunk = delta.Apply(usable, res)
+						}
+					}
+				}
+				if uint32(len(chunk)) > e.OriginalSize {
+					chunk = chunk[:e.OriginalSize]
+				}
+				scanChunk(chunk)
+			}
+		}
+	}
+
+	if !opts.Quiet {
+		fmt.Printf("\n✔ Grep completo concluído em %v.\n", time.Since(start))
+		fmt.Printf("  Ocorrências encontradas: %d (inclui cérebro, literais e fronteiras entre blocos)\n", len(matches))
+	}
+	return matches, nil
 }

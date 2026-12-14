@@ -10,7 +10,7 @@ import (
 func unpackCmd() *cobra.Command {
 	var input, output, codebookPath string
 	var fuzziness float64
-	var encryptionKey string
+	var encryptionKey, kdfSpec string
 	var strict bool
 
 	cmd := &cobra.Command{
@@ -44,6 +44,7 @@ func unpackCmd() *cobra.Command {
 			if encryptionKey != "" {
 				opts.EncryptionKey = encryptionKey
 			}
+			opts.KDF = kdfSpec
 			if err := cromlib.Unpack(input, output, codebookPath, opts); err != nil {
 				return fmt.Errorf("unpack error: %v", err)
 			}
@@ -55,7 +56,10 @@ func unpackCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Output restored file path")
 	cmd.Flags().StringVarP(&codebookPath, "codebook", "c", "", "Codebook path (.cromdb); optional if the file carries its own")
 	cmd.Flags().Float64Var(&fuzziness, "fuzziness", 0.0, "Reconstruction variance (0 = lossless)")
-	cmd.Flags().StringVar(&encryptionKey, "encrypt", "", "Passphrase for AES-256-GCM decryption")
+	cmd.Flags().StringVar(&encryptionKey, "decrypt", "", "Passphrase for AES-256-GCM decryption")
+	cmd.Flags().StringVar(&kdfSpec, "kdf", "", "Custom KDF spec (only needed if packed with custom --kdf parameters; presets are auto-detected)")
+	cmd.Flags().StringVar(&encryptionKey, "encrypt", "", "Alias for --decrypt (kept for compatibility)")
+	_ = cmd.Flags().MarkHidden("encrypt")
 	cmd.Flags().BoolVar(&strict, "strict", true, "Abort on any corrupted block; --strict=false keeps a damaged output")
 
 	return cmd

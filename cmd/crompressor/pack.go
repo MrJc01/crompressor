@@ -16,7 +16,8 @@ func packCmd() *cobra.Command {
 	var input, output, codebookPath string
 	var concurrency, chunkSize int
 	var useCDC bool
-	var encryptionKey string
+	var encryptionKey, kdfSpec string
+	var brainEncrypt bool
 	var autoBrain bool
 	var multiPass bool
 	var streamMode bool
@@ -73,8 +74,11 @@ func packCmd() *cobra.Command {
 			} else if codebookPath != "" {
 				fmt.Printf("║  Codebook: %-30s ║\n", codebookPath)
 			}
-			if encryptionKey != "" {
+			if encryptionKey != "" || brainEncrypt {
 				fmt.Printf("║  Security: AES-256-GCM Enabled            ║\n")
+				if brainEncrypt {
+					fmt.Printf("║  BrainKey: Derived from Codebook Hash     ║\n")
+				}
 			}
 			fmt.Println("╚═══════════════════════════════════════════╝")
 
@@ -103,6 +107,8 @@ func packCmd() *cobra.Command {
 			if encryptionKey != "" {
 				opts.EncryptionKey = encryptionKey
 			}
+			opts.KDF = kdfSpec
+			opts.BrainEncrypt = brainEncrypt
 			opts.OnProgress = func(n int) {
 				bar.Add(n)
 			}
@@ -177,6 +183,8 @@ func packCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&multiPass, "multi-pass", false, "Enable two-pass LSH Top-K compression")
 	cmd.Flags().BoolVar(&streamMode, "stream", false, "Stream mode — compress pipes/stdin without Seek")
 	cmd.Flags().StringVar(&encryptionKey, "encrypt", "", "Passphrase for AES-256-GCM encryption")
+	cmd.Flags().StringVar(&kdfSpec, "kdf", "standard", "KDF preset or exact spec: standard|high|paranoid|pbkdf2|legacy or argon2id:time=3,memory=65536,threads=4 or pbkdf2:iter=600000")
+	cmd.Flags().BoolVar(&brainEncrypt, "brain-encrypt", false, "Derive AES-256-GCM key from the codebook hash (+ optional --encrypt passphrase) so literals cannot be read without the brain")
 	cmd.Flags().BoolVar(&maxCompression, "max-compression", false, "Compress at zstd level 19: much slower, smaller output (needs a CGO build)")
 	cmd.Flags().BoolVar(&embedBrain, "embed-brain", false, "Store the codebook inside the .crom, for a receiver that does not have it")
 	cmd.Flags().StringVar(&packMode, "mode", "archive", "Operation mode: 'archive' (lossless) or 'edge' (lossy)")
